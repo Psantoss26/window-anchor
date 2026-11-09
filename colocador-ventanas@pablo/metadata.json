@@ -1,0 +1,7 @@
+{
+  "uuid": "colocador-ventanas@pablo",
+  "name": "Colocador de ventanas",
+  "description": "Recuerda en qué monitor, posición y tamaño va cada aplicación y coloca sus ventanas ahí al abrirlas.",
+  "shell-version": ["49", "50", "51"],
+  "version": 1
+}
