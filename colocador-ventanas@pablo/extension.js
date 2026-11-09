@@ -1,0 +1,380 @@
+// Colocador de ventanas: recuerda en qué monitor, posición y tamaño va cada
+// aplicación y coloca sus ventanas ahí en cuanto se abren.
+//
+// La disposición se guarda en ~/.config/colocador-ventanas/disposicion.json.
+// Los monitores se identifican por su conector (DP-2, HDMI-2...), no por su
+// índice, para que la disposición sobreviva a cambios de orden.
+
+import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+
+const NOMBRE = 'Colocador de ventanas';
+const RUTA_CONFIG = GLib.build_filenamev([
+    GLib.get_user_config_dir(), 'colocador-ventanas', 'disposicion.json',
+]);
+
+const CONFIG_POR_DEFECTO = {
+    colocarAlAbrir: true,
+    // Algunas apps (Chrome, Electron...) se redimensionan solas justo después
+    // de abrirse; volvemos a colocarlas pasado este tiempo.
+    reintentoMs: 400,
+    apps: {},
+};
+
+export default class ColocadorVentanas extends Extension {
+    enable() {
+        this._timeouts = new Set();
+        this._config = this._cargarConfig();
+
+        this._idCreada = global.display.connect('window-created',
+            (_d, ventana) => this._alCrearVentana(ventana));
+
+        this._crearIndicador();
+    }
+
+    disable() {
+        if (this._idCreada) {
+            global.display.disconnect(this._idCreada);
+            this._idCreada = null;
+        }
+        for (const id of this._timeouts)
+            GLib.source_remove(id);
+        this._timeouts = null;
+
+        this._indicador?.destroy();
+        this._indicador = null;
+        this._config = null;
+    }
+
+    // ---------------------------------------------------------------- config
+
+    _cargarConfig() {
+        try {
+            const [, bytes] = Gio.File.new_for_path(RUTA_CONFIG).load_contents(null);
+            const datos = JSON.parse(new TextDecoder().decode(bytes));
+            return {...CONFIG_POR_DEFECTO, ...datos, apps: datos.apps ?? {}};
+        } catch (e) {
+            if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                this._avisar(`No se pudo leer ${RUTA_CONFIG}: ${e.message}`);
+            return structuredClone(CONFIG_POR_DEFECTO);
+        }
+    }
+
+    _guardarConfig() {
+        const archivo = Gio.File.new_for_path(RUTA_CONFIG);
+        try {
+            archivo.get_parent().make_directory_with_parents(null);
+        } catch (e) {
+            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                throw e;
+        }
+        const texto = `${JSON.stringify(this._config, null, 2)}\n`;
+        archivo.replace_contents(new TextEncoder().encode(texto), null, false,
+            Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+    }
+
+    // -------------------------------------------------------------- monitores
+
+    _conectorDeIndice(indice) {
+        const gestor = global.backend.get_monitor_manager();
+        for (const logico of gestor.get_logical_monitors()) {
+            if (logico.get_number() === indice)
+                return logico.get_monitors()[0]?.get_connector() ?? null;
+        }
+        return null;
+    }
+
+    _indiceDeConector(conector) {
+        if (!conector)
+            return -1;
+        return global.backend.get_monitor_manager().get_monitor_for_connector(conector);
+    }
+
+    // --------------------------------------------------------------- ventanas
+
+    // Ventanas principales: normales o diálogos sin ventana padre (que se
+    // comportan como ventanas sueltas). Nunca menús, tooltips ni diálogos hijos.
+    _esVentanaColocable(ventana) {
+        const TIPOS = [
+            Meta.WindowType.NORMAL,
+            Meta.WindowType.DIALOG,
+            Meta.WindowType.MODAL_DIALOG,
+        ];
+        return ventana &&
+            TIPOS.includes(ventana.get_window_type()) &&
+            !ventana.get_transient_for() &&
+            !ventana.is_skip_taskbar();
+    }
+
+    _claveApp(ventana) {
+        const app = Shell.WindowTracker.get_default().get_window_app(ventana);
+        const id = app?.get_id();
+        // Las ventanas sin .desktop reciben ids tipo "window:123", que no son estables.
+        if (id && !id.startsWith('window:'))
+            return id;
+        const clase = ventana.get_wm_class();
+        return clase ? `wmclass:${clase}` : null;
+    }
+
+    _ventanasAbiertas() {
+        return global.get_window_actors()
+            .map(actor => actor.get_meta_window())
+            .filter(v => this._esVentanaColocable(v))
+            .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
+    }
+
+    _alCrearVentana(ventana) {
+        if (!this._config.colocarAlAbrir)
+            return;
+
+        const actor = ventana.get_compositor_private();
+        if (!actor) {
+            this._colocarNueva(ventana);
+            return;
+        }
+        // Esperamos al primer fotograma: antes, en Wayland, la ventana aún no
+        // tiene app asociada ni tamaño definitivo.
+        const id = actor.connect('first-frame', () => {
+            actor.disconnect(id);
+            this._colocarNueva(ventana);
+        });
+    }
+
+    _colocarNueva(ventana) {
+        // El tipo y el padre pueden cambiar entre la creación y el primer fotograma.
+        if (!this._esVentanaColocable(ventana))
+            return;
+        const entrada = this._entradaPara(ventana, {excluirPropia: true});
+        if (!entrada)
+            return;
+        this._aplicar(ventana, entrada);
+
+        // Segundo intento por si la app se ha recolocado ella sola.
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._config.reintentoMs, () => {
+            this._timeouts?.delete(id);
+            if (ventana.get_compositor_private())
+                this._aplicar(ventana, entrada);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._timeouts.add(id);
+    }
+
+    // Elige qué entrada guardada corresponde a esta ventana:
+    // 1) una entrada cuyo "titulo" (expresión regular) coincida con el título;
+    // 2) si no, por orden de apertura: la 2ª ventana de la app usa la 2ª entrada, etc.
+    _entradaPara(ventana, {excluirPropia}) {
+        const clave = this._claveApp(ventana);
+        const entradas = clave ? this._config.apps[clave] : null;
+        if (!entradas?.length)
+            return null;
+
+        const titulo = ventana.get_title() ?? '';
+        const porTitulo = entradas.find(e => e.titulo && this._coincide(e.titulo, titulo));
+        if (porTitulo)
+            return porTitulo;
+
+        const sinTitulo = entradas.filter(e => !e.titulo);
+        if (!sinTitulo.length)
+            return null;
+
+        const hermanas = this._ventanasAbiertas()
+            .filter(v => this._claveApp(v) === clave)
+            .filter(v => !excluirPropia || v !== ventana);
+        const posicion = excluirPropia
+            ? hermanas.length
+            : hermanas.indexOf(ventana);
+        return sinTitulo[Math.min(Math.max(posicion, 0), sinTitulo.length - 1)];
+    }
+
+    _coincide(patron, texto) {
+        try {
+            return new RegExp(patron).test(texto);
+        } catch {
+            return texto.includes(patron);
+        }
+    }
+
+    _aplicar(ventana, entrada) {
+        const indice = this._indiceDeConector(entrada.monitor);
+        if (indice < 0 || ventana.is_fullscreen())
+            return false;
+
+        if (ventana.get_maximize_flags() !== 0)
+            ventana.unmaximize();
+
+        if (ventana.get_monitor() !== indice)
+            ventana.move_to_monitor(indice);
+
+        const g = global.display.get_monitor_geometry(indice);
+        const ancho = Math.min(entrada.ancho, g.width);
+        const alto = Math.min(entrada.alto, g.height);
+        const x = g.x + Math.min(Math.max(entrada.x, 0), g.width - ancho);
+        const y = g.y + Math.min(Math.max(entrada.y, 0), g.height - alto);
+        ventana.move_resize_frame(false, x, y, ancho, alto);
+
+        if (entrada.maximizada)
+            ventana.maximize();
+        return true;
+    }
+
+    _describir(ventana) {
+        const indice = ventana.get_monitor();
+        const conector = this._conectorDeIndice(indice);
+        if (!conector)
+            return null;
+        const g = global.display.get_monitor_geometry(indice);
+        const r = ventana.get_frame_rect();
+        return {
+            monitor: conector,
+            x: r.x - g.x,
+            y: r.y - g.y,
+            ancho: r.width,
+            alto: r.height,
+            maximizada: ventana.is_maximized(),
+        };
+    }
+
+    // ---------------------------------------------------------------- acciones
+
+    _guardarTodas() {
+        const porApp = new Map();
+        for (const ventana of this._ventanasAbiertas()) {
+            const clave = this._claveApp(ventana);
+            if (!clave)
+                continue;
+            if (!porApp.has(clave))
+                porApp.set(clave, []);
+            porApp.get(clave).push(ventana);
+        }
+
+        // Las apps que ahora no están abiertas conservan lo que tenían guardado.
+        for (const [clave, ventanas] of porApp) {
+            const anteriores = this._config.apps[clave] ?? [];
+            const conTitulo = anteriores.filter(e => e.titulo);
+            const nuevas = [];
+            for (const ventana of ventanas) {
+                const desc = this._describir(ventana);
+                if (!desc)
+                    continue;
+                const regla = conTitulo.find(e => this._coincide(e.titulo, ventana.get_title() ?? ''));
+                if (regla)
+                    Object.assign(regla, desc);
+                else
+                    nuevas.push(desc);
+            }
+            this._config.apps[clave] = [...conTitulo, ...nuevas];
+        }
+        this._guardarConfig();
+        this._avisar(`Disposición guardada (${porApp.size} aplicaciones abiertas).`);
+    }
+
+    _ventanaActiva() {
+        const ventana = global.display.get_focus_window();
+        return this._esVentanaColocable(ventana) ? ventana : null;
+    }
+
+    _guardarActiva() {
+        const ventana = this._ventanaActiva();
+        const clave = ventana && this._claveApp(ventana);
+        const desc = clave && this._describir(ventana);
+        if (!desc) {
+            this._avisar('No hay ninguna ventana activa que se pueda guardar.');
+            return;
+        }
+        const entradas = this._config.apps[clave] ?? [];
+        const actual = this._entradaPara(ventana, {excluirPropia: false});
+        if (actual)
+            Object.assign(actual, desc);
+        else
+            entradas.push(desc);
+        this._config.apps[clave] = entradas;
+        this._guardarConfig();
+        this._avisar(`Guardada la posición de «${ventana.get_title()}» en ${desc.monitor}.`);
+    }
+
+    _olvidarActiva() {
+        const ventana = this._ventanaActiva();
+        const clave = ventana && this._claveApp(ventana);
+        if (!clave || !this._config.apps[clave]) {
+            this._avisar('Esa aplicación no tiene ninguna posición guardada.');
+            return;
+        }
+        delete this._config.apps[clave];
+        this._guardarConfig();
+        this._avisar(`Olvidada la posición de ${clave}.`);
+    }
+
+    _recolocarTodas() {
+        let n = 0;
+        for (const ventana of this._ventanasAbiertas()) {
+            const entrada = this._entradaPara(ventana, {excluirPropia: false});
+            if (entrada && this._aplicar(ventana, entrada))
+                n++;
+        }
+        this._avisar(`${n} ventanas recolocadas.`);
+    }
+
+    _avisar(texto) {
+        Main.notify(NOMBRE, texto);
+    }
+
+    // -------------------------------------------------------------- indicador
+
+    _crearIndicador() {
+        this._indicador = new PanelMenu.Button(0.0, NOMBRE, false);
+        this._indicador.add_child(new St.Icon({
+            icon_name: 'view-dual-symbolic',
+            style_class: 'system-status-icon',
+        }));
+        const menu = this._indicador.menu;
+
+        const interruptor = new PopupMenu.PopupSwitchMenuItem(
+            'Colocar ventanas al abrirlas', this._config.colocarAlAbrir);
+        interruptor.connect('toggled', (_item, activo) => {
+            this._config.colocarAlAbrir = activo;
+            this._guardarConfig();
+        });
+        menu.addMenuItem(interruptor);
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
+        const accion = (texto, fn) => {
+            const item = new PopupMenu.PopupMenuItem(texto);
+            item.connect('activate', () => {
+                try {
+                    fn();
+                } catch (e) {
+                    logError(e, NOMBRE);
+                    this._avisar(`Error: ${e.message}`);
+                }
+            });
+            menu.addMenuItem(item);
+        };
+
+        accion('Guardar disposición de todas las ventanas', () => this._guardarTodas());
+        accion('Guardar solo la ventana activa', () => this._guardarActiva());
+        accion('Olvidar la app de la ventana activa', () => this._olvidarActiva());
+        accion('Recolocar ahora las ventanas abiertas', () => this._recolocarTodas());
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        accion('Editar archivo de disposición', () => {
+            if (!GLib.file_test(RUTA_CONFIG, GLib.FileTest.EXISTS))
+                this._guardarConfig();
+            Gio.AppInfo.launch_default_for_uri(
+                Gio.File.new_for_path(RUTA_CONFIG).get_uri(), null);
+        });
+        accion('Recargar archivo de disposición', () => {
+            this._config = this._cargarConfig();
+            interruptor.setToggleState(this._config.colocarAlAbrir);
+            this._avisar('Disposición recargada.');
+        });
+
+        Main.panel.addToStatusArea(this.uuid, this._indicador);
+    }
+}
