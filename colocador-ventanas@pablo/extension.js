@@ -64,7 +64,7 @@ export default class ColocadorVentanas extends Extension {
         } catch (e) {
             if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
                 this._avisar(`No se pudo leer ${RUTA_CONFIG}: ${e.message}`);
-            return structuredClone(CONFIG_POR_DEFECTO);
+            return JSON.parse(JSON.stringify(CONFIG_POR_DEFECTO));
         }
     }
 
