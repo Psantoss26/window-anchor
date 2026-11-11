@@ -8,6 +8,7 @@ DESTINO="$HOME/.local/share/gnome-shell/extensions/$UUID"
 
 mkdir -p "$DESTINO"
 cp "$ORIGEN/metadata.json" "$ORIGEN/extension.js" "$DESTINO/"
+cp -r "$ORIGEN/icons" "$DESTINO/"
 
 if ! gnome-extensions enable "$UUID" 2>/dev/null; then
     actuales="$(gsettings get org.gnome.shell enabled-extensions)"
