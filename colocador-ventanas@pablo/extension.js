@@ -331,7 +331,8 @@ export default class ColocadorVentanas extends Extension {
     _crearIndicador() {
         this._indicador = new PanelMenu.Button(0.0, NOMBRE, false);
         this._indicador.add_child(new St.Icon({
-            icon_name: 'view-dual-symbolic',
+            gicon: Gio.icon_new_for_string(
+                `${this.path}/icons/colocador-ventanas-symbolic.svg`),
             style_class: 'system-status-icon',
         }));
         const menu = this._indicador.menu;
