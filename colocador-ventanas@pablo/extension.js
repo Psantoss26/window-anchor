@@ -376,6 +376,16 @@ export default class ColocadorVentanas extends Extension {
             this._avisar('Disposición recargada.');
         });
 
-        Main.panel.addToStatusArea(this.uuid, this._indicador);
+        // top-bar-organizer sustituye Panel._addToPanelBox y, tras añadir el
+        // indicador, recorre todo el panel. Si hay un icono de bandeja antiguo
+        // (XEmbed, p. ej. Steam) lanza un TypeError aunque nuestro indicador ya
+        // esté puesto. Lo registramos y seguimos para no quedar en ERROR.
+        try {
+            Main.panel.addToStatusArea(this.uuid, this._indicador);
+        } catch (e) {
+            if (Main.panel.statusArea[this.uuid] !== this._indicador)
+                throw e;
+            console.warn(`${NOMBRE}: error ajeno al añadir el indicador: ${e}`);
+        }
     }
 }
