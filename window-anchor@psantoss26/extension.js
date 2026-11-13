@@ -5,7 +5,12 @@
 // se lee la antigua ~/.config/colocador-ventanas/disposicion.json y se migra al guardar).
 // Los monitores se identifican por su conector (DP-2, HDMI-2...), no por su
 // índice, para que la disposición sobreviva a cambios de orden.
+//
+// Espacios de trabajo: conjuntos con nombre de apps y posiciones que se abren
+// de un clic. Las apps que ya están abiertas se traen y se colocan; las que
+// faltan se lanzan y se colocan al aparecer su primera ventana.
 
+import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
@@ -14,6 +19,7 @@ import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
@@ -31,11 +37,18 @@ const CONFIG_POR_DEFECTO = {
     // de abrirse; volvemos a colocarlas pasado este tiempo.
     reintentoMs: 400,
     apps: {},
+    // nombre -> {apps: {clave: [entradas]}}
+    espacios: {},
 };
+
+// Tiempo que esperamos a que aparezcan las ventanas de un espacio recién abierto.
+const ESPERA_ESPACIO_US = 60 * GLib.USEC_PER_SEC;
 
 export default class WindowAnchor extends Extension {
     enable() {
         this._timeouts = new Set();
+        // clave de app -> {entradas, caduca}: ventanas de un espacio que aún no han aparecido.
+        this._pendientes = new Map();
         this._config = this._cargarConfig();
 
         this._idCreada = global.display.connect('window-created',
@@ -52,9 +65,13 @@ export default class WindowAnchor extends Extension {
         for (const id of this._timeouts)
             GLib.source_remove(id);
         this._timeouts = null;
+        this._pendientes = null;
 
+        this._dialogo?.close();
+        this._dialogo = null;
         this._indicador?.destroy();
         this._indicador = null;
+        this._submenuEspacios = null;
         this._config = null;
     }
 
@@ -66,7 +83,11 @@ export default class WindowAnchor extends Extension {
                 !GLib.file_test(RUTA_ANTIGUA, GLib.FileTest.EXISTS) ? RUTA_CONFIG : RUTA_ANTIGUA;
             const [, bytes] = Gio.File.new_for_path(ruta).load_contents(null);
             const datos = JSON.parse(new TextDecoder().decode(bytes));
-            return {...CONFIG_POR_DEFECTO, ...datos, apps: datos.apps ?? {}};
+            return {
+                ...CONFIG_POR_DEFECTO, ...datos,
+                apps: datos.apps ?? {},
+                espacios: datos.espacios ?? {},
+            };
         } catch (e) {
             if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
                 this._avisar(`No se pudo leer ${RUTA_CONFIG}: ${e.message}`);
@@ -138,7 +159,9 @@ export default class WindowAnchor extends Extension {
     }
 
     _alCrearVentana(ventana) {
-        if (!this._config.colocarAlAbrir)
+        // Aunque la colocación automática esté desactivada, hay que atender a
+        // las ventanas de un espacio de trabajo que se está abriendo.
+        if (!this._config.colocarAlAbrir && !this._pendientes.size)
             return;
 
         const actor = ventana.get_compositor_private();
@@ -156,9 +179,12 @@ export default class WindowAnchor extends Extension {
 
     _colocarNueva(ventana) {
         // El tipo y el padre pueden cambiar entre la creación y el primer fotograma.
-        if (!this._esVentanaColocable(ventana))
+        if (!this._config || !this._esVentanaColocable(ventana))
             return;
-        const entrada = this._entradaPara(ventana, {excluirPropia: true});
+        const entrada = this._tomarPendiente(this._claveApp(ventana)) ??
+            (this._config.colocarAlAbrir
+                ? this._entradaPara(ventana, {excluirPropia: true})
+                : null);
         if (!entrada)
             return;
         this._aplicar(ventana, entrada);
@@ -171,6 +197,21 @@ export default class WindowAnchor extends Extension {
             return GLib.SOURCE_REMOVE;
         });
         this._timeouts.add(id);
+    }
+
+    // Siguiente posición pendiente de un espacio de trabajo para esta app, si la hay.
+    _tomarPendiente(clave) {
+        const pendiente = clave && this._pendientes.get(clave);
+        if (!pendiente)
+            return null;
+        if (GLib.get_monotonic_time() > pendiente.caduca) {
+            this._pendientes.delete(clave);
+            return null;
+        }
+        const entrada = pendiente.entradas.shift();
+        if (!pendiente.entradas.length)
+            this._pendientes.delete(clave);
+        return entrada ?? null;
     }
 
     // Elige qué entrada guardada corresponde a esta ventana:
@@ -332,6 +373,170 @@ export default class WindowAnchor extends Extension {
         Main.notify(NOMBRE, texto);
     }
 
+    // ------------------------------------------------------- espacios de trabajo
+
+    _guardarEspacio(nombre) {
+        const apps = {};
+        for (const ventana of this._ventanasAbiertas()) {
+            const clave = this._claveApp(ventana);
+            const desc = clave && this._describir(ventana);
+            if (!desc)
+                continue;
+            (apps[clave] ??= []).push(desc);
+        }
+        const n = Object.keys(apps).length;
+        if (!n) {
+            this._avisar('No hay ventanas abiertas que guardar en el espacio.');
+            return;
+        }
+        const existia = nombre in this._config.espacios;
+        this._config.espacios[nombre] = {apps};
+        this._guardarConfig();
+        this._reconstruirEspacios();
+        this._avisar(`Espacio «${nombre}» ${existia ? 'actualizado' : 'guardado'} (${n} aplicaciones).`);
+    }
+
+    _borrarEspacio(nombre) {
+        delete this._config.espacios[nombre];
+        this._guardarConfig();
+        this._reconstruirEspacios();
+        this._avisar(`Espacio «${nombre}» borrado.`);
+    }
+
+    _abrirEspacio(nombre) {
+        const espacio = this._config.espacios[nombre];
+        if (!espacio)
+            return;
+
+        const sistema = Shell.AppSystem.get_default();
+        const escritorio = global.workspace_manager.get_active_workspace();
+        const abiertas = this._ventanasAbiertas();
+        const caduca = GLib.get_monotonic_time() + ESPERA_ESPACIO_US;
+        let colocadas = 0, lanzadas = 0;
+        const sinLanzar = [];
+
+        for (const [clave, entradas] of Object.entries(espacio.apps ?? {})) {
+            // Las ventanas que ya están abiertas se traen al escritorio actual y
+            // se colocan por orden de apertura.
+            const propias = abiertas.filter(v => this._claveApp(v) === clave);
+            propias.slice(0, entradas.length).forEach((ventana, i) => {
+                if (!ventana.is_on_all_workspaces())
+                    ventana.change_workspace(escritorio);
+                if (ventana.minimized)
+                    ventana.unminimize();
+                if (this._aplicar(ventana, entradas[i]))
+                    colocadas++;
+            });
+
+            const faltan = entradas.slice(propias.length);
+            if (!faltan.length)
+                continue;
+            const app = clave.startsWith('wmclass:') ? null : sistema.lookup_app(clave);
+            if (!app) {
+                sinLanzar.push(clave.replace(/^wmclass:/, ''));
+                continue;
+            }
+            this._pendientes.set(clave, {entradas: [...faltan], caduca});
+            for (let i = 0; i < faltan.length; i++)
+                app.open_new_window(-1);
+            lanzadas += faltan.length;
+        }
+
+        let texto = `Espacio «${nombre}»: ${lanzadas} ventanas lanzadas, ${colocadas} recolocadas.`;
+        if (sinLanzar.length)
+            texto += ` No se pudieron lanzar (sin .desktop): ${sinLanzar.join(', ')}.`;
+        this._avisar(texto);
+    }
+
+    _pedirNombreEspacio() {
+        if (this._dialogo)
+            return;
+        const dialogo = new ModalDialog.ModalDialog({styleClass: 'prompt-dialog'});
+        this._dialogo = dialogo;
+
+        dialogo.contentLayout.add_child(new St.Label({
+            text: 'Guardar las ventanas abiertas como espacio de trabajo',
+            style: 'font-weight: bold; padding-bottom: 12px;',
+        }));
+        const entrada = new St.Entry({
+            hint_text: 'Nombre del espacio (si ya existe, se sustituye)',
+            can_focus: true,
+            x_expand: true,
+        });
+        dialogo.contentLayout.add_child(entrada);
+        dialogo.setInitialKeyFocus(entrada);
+
+        const aceptar = () => {
+            const nombre = entrada.get_text().trim();
+            if (!nombre)
+                return;
+            dialogo.close();
+            try {
+                this._guardarEspacio(nombre);
+            } catch (e) {
+                logError(e, NOMBRE);
+                this._avisar(`Error: ${e.message}`);
+            }
+        };
+        entrada.clutter_text.connect('activate', aceptar);
+        dialogo.setButtons([
+            {label: 'Cancelar', action: () => dialogo.close(), key: Clutter.KEY_Escape},
+            {label: 'Guardar', action: aceptar, default: true},
+        ]);
+        dialogo.connect('closed', () => {
+            if (this._dialogo === dialogo)
+                this._dialogo = null;
+        });
+        dialogo.open();
+    }
+
+    _reconstruirEspacios() {
+        const submenu = this._submenuEspacios?.menu;
+        if (!submenu)
+            return;
+        submenu.removeAll();
+
+        const nombres = Object.keys(this._config.espacios)
+            .sort((a, b) => a.localeCompare(b));
+        for (const nombre of nombres) {
+            const item = new PopupMenu.PopupMenuItem(nombre);
+            item.label.x_expand = true;
+            item.connect('activate', () => this._protegido(() => this._abrirEspacio(nombre)));
+
+            const borrar = new St.Button({
+                child: new St.Icon({icon_name: 'user-trash-symbolic', style_class: 'popup-menu-icon'}),
+                style_class: 'button',
+                style: 'padding: 2px 6px;',
+                can_focus: true,
+                accessible_name: `Borrar el espacio ${nombre}`,
+            });
+            borrar.connect('clicked', () => {
+                this._indicador.menu.close();
+                this._protegido(() => this._borrarEspacio(nombre));
+            });
+            item.add_child(borrar);
+            submenu.addMenuItem(item);
+        }
+        if (!nombres.length) {
+            const vacio = new PopupMenu.PopupMenuItem('Aún no hay espacios guardados', {reactive: false});
+            submenu.addMenuItem(vacio);
+        }
+
+        submenu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        const guardar = new PopupMenu.PopupMenuItem('Guardar ventanas abiertas como espacio…');
+        guardar.connect('activate', () => this._protegido(() => this._pedirNombreEspacio()));
+        submenu.addMenuItem(guardar);
+    }
+
+    _protegido(fn) {
+        try {
+            fn();
+        } catch (e) {
+            logError(e, NOMBRE);
+            this._avisar(`Error: ${e.message}`);
+        }
+    }
+
     // -------------------------------------------------------------- indicador
 
     _crearIndicador() {
@@ -354,16 +559,14 @@ export default class WindowAnchor extends Extension {
 
         const accion = (texto, fn) => {
             const item = new PopupMenu.PopupMenuItem(texto);
-            item.connect('activate', () => {
-                try {
-                    fn();
-                } catch (e) {
-                    logError(e, NOMBRE);
-                    this._avisar(`Error: ${e.message}`);
-                }
-            });
+            item.connect('activate', () => this._protegido(fn));
             menu.addMenuItem(item);
         };
+
+        this._submenuEspacios = new PopupMenu.PopupSubMenuMenuItem('Espacios de trabajo');
+        menu.addMenuItem(this._submenuEspacios);
+        this._reconstruirEspacios();
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
         accion('Guardar disposición de todas las ventanas', () => this._guardarTodas());
         accion('Guardar solo la ventana activa', () => this._guardarActiva());
@@ -379,6 +582,7 @@ export default class WindowAnchor extends Extension {
         accion('Recargar archivo de disposición', () => {
             this._config = this._cargarConfig();
             interruptor.setToggleState(this._config.colocarAlAbrir);
+            this._reconstruirEspacios();
             this._avisar('Disposición recargada.');
         });
 
