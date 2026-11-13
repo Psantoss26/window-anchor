@@ -1,0 +1,12 @@
+{
+  "uuid": "window-anchor@psantoss26",
+  "name": "Window Anchor",
+  "description": "Remembers which monitor, position and size each app belongs to and places its windows there as soon as they open. Built for Wayland.",
+  "shell-version": [
+    "49",
+    "50",
+    "51"
+  ],
+  "version": 1,
+  "url": "https://github.com/Psantoss26/window-anchor"
+}

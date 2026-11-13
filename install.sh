@@ -2,9 +2,20 @@
 # Copia la extensión a la carpeta de extensiones del usuario y la marca como activa.
 set -euo pipefail
 
-UUID="colocador-ventanas@pablo"
+UUID="window-anchor@psantoss26"
+ANTIGUO="colocador-ventanas@pablo"
 ORIGEN="$(cd "$(dirname "$0")" && pwd)/$UUID"
 DESTINO="$HOME/.local/share/gnome-shell/extensions/$UUID"
+
+# Quita la versión con el nombre antiguo, si existe.
+if [[ -e "$HOME/.local/share/gnome-shell/extensions/$ANTIGUO" ]]; then
+    gnome-extensions disable "$ANTIGUO" 2>/dev/null || true
+    rm -rf "$HOME/.local/share/gnome-shell/extensions/$ANTIGUO"
+fi
+actuales="$(gsettings get org.gnome.shell enabled-extensions)"
+if [[ "$actuales" == *"$ANTIGUO"* ]]; then
+    gsettings set org.gnome.shell enabled-extensions "$(python3 -c "import ast,sys;l=ast.literal_eval(sys.argv[1].replace('@as ',''));print([x for x in l if x!=sys.argv[2]])" "$actuales" "$ANTIGUO")"
+fi
 
 mkdir -p "$DESTINO"
 cp "$ORIGEN/metadata.json" "$ORIGEN/extension.js" "$DESTINO/"
