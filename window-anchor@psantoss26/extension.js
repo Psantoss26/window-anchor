@@ -1,7 +1,8 @@
-// Colocador de ventanas: recuerda en qué monitor, posición y tamaño va cada
+// Window Anchor (antes «Colocador de ventanas»): recuerda en qué monitor, posición y tamaño va cada
 // aplicación y coloca sus ventanas ahí en cuanto se abren.
 //
-// La disposición se guarda en ~/.config/colocador-ventanas/disposicion.json.
+// La disposición se guarda en ~/.config/window-anchor/layout.json (si no existe,
+// se lee la antigua ~/.config/colocador-ventanas/disposicion.json y se migra al guardar).
 // Los monitores se identifican por su conector (DP-2, HDMI-2...), no por su
 // índice, para que la disposición sobreviva a cambios de orden.
 
@@ -16,8 +17,11 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-const NOMBRE = 'Colocador de ventanas';
+const NOMBRE = 'Window Anchor';
 const RUTA_CONFIG = GLib.build_filenamev([
+    GLib.get_user_config_dir(), 'window-anchor', 'layout.json',
+]);
+const RUTA_ANTIGUA = GLib.build_filenamev([
     GLib.get_user_config_dir(), 'colocador-ventanas', 'disposicion.json',
 ]);
 
@@ -29,7 +33,7 @@ const CONFIG_POR_DEFECTO = {
     apps: {},
 };
 
-export default class ColocadorVentanas extends Extension {
+export default class WindowAnchor extends Extension {
     enable() {
         this._timeouts = new Set();
         this._config = this._cargarConfig();
@@ -58,7 +62,9 @@ export default class ColocadorVentanas extends Extension {
 
     _cargarConfig() {
         try {
-            const [, bytes] = Gio.File.new_for_path(RUTA_CONFIG).load_contents(null);
+            const ruta = GLib.file_test(RUTA_CONFIG, GLib.FileTest.EXISTS) ||
+                !GLib.file_test(RUTA_ANTIGUA, GLib.FileTest.EXISTS) ? RUTA_CONFIG : RUTA_ANTIGUA;
+            const [, bytes] = Gio.File.new_for_path(ruta).load_contents(null);
             const datos = JSON.parse(new TextDecoder().decode(bytes));
             return {...CONFIG_POR_DEFECTO, ...datos, apps: datos.apps ?? {}};
         } catch (e) {
@@ -332,7 +338,7 @@ export default class ColocadorVentanas extends Extension {
         this._indicador = new PanelMenu.Button(0.0, NOMBRE, false);
         this._indicador.add_child(new St.Icon({
             gicon: Gio.icon_new_for_string(
-                `${this.path}/icons/colocador-ventanas-symbolic.svg`),
+                `${this.path}/icons/window-anchor-symbolic.svg`),
             style_class: 'system-status-icon',
         }));
         const menu = this._indicador.menu;
