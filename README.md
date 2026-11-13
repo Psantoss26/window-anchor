@@ -27,7 +27,18 @@ Menu options (the UI is in Spanish):
 | Guardar solo la ventana activa | Saves or updates only the focused window |
 | Olvidar la app de la ventana activa | Forgets what was saved for that app |
 | Recolocar ahora las ventanas abiertas | Applies the layout to windows that are already open |
+| Espacios de trabajo | Submenu to open, save and delete workspaces (see below) |
 | Editar / Recargar archivo de disposición | Opens or reloads the JSON file |
+
+## Workspaces
+
+A workspace is a named set of apps and their positions that you can open with one click.
+
+- **Guardar ventanas abiertas como espacio…** asks for a name and saves every open window (app, monitor, position, size). Saving under an existing name replaces it.
+- Clicking a workspace's name opens it: windows of its apps that are already open are brought to the current GNOME workspace and placed; missing ones are launched and placed as soon as they appear (within 60 s). Nothing already open is closed.
+- The trash button next to a name deletes that workspace.
+
+Limits: apps are relaunched as they normally open (Chrome tabs or VS Code folders aren't restored), apps without a `.desktop` file (`wmclass:` keys) can be placed but not launched, and single-window apps only open one window.
 
 ## Layout file
 
@@ -42,6 +53,14 @@ Stored in `~/.config/window-anchor/layout.json`. A layout saved under the old na
       { "monitor": "DP-2", "titulo": "^YouTube", "x": 0, "y": 0, "ancho": 1080, "alto": 960, "maximizada": false },
       { "monitor": "DP-4", "x": 100, "y": 50, "ancho": 2400, "alto": 1300, "maximizada": false }
     ]
+  },
+  "espacios": {
+    "Programar": {
+      "apps": {
+        "code.desktop": [{ "monitor": "DP-4", "x": 0, "y": 0, "ancho": 2560, "alto": 1440, "maximizada": true }],
+        "google-chrome.desktop": [{ "monitor": "DP-2", "x": 0, "y": 0, "ancho": 1080, "alto": 1920, "maximizada": false }]
+      }
+    }
   }
 }
 ```
