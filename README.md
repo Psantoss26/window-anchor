@@ -39,7 +39,9 @@ A workspace is a named set of apps and their positions that you can open with on
 - Each saved workspace appears as a button at the top of the menu; clicking it opens it: windows of its apps that are already open are brought to the current GNOME workspace and placed; missing ones are launched and placed as soon as they appear (within 60 s). Nothing already open is closed.
 - The trash button next to a name deletes that workspace.
 
-Limits: apps are relaunched as they normally open (Chrome tabs or VS Code folders aren't restored), apps without a `.desktop` file (`wmclass:` keys) can be placed but not launched, and single-window apps only open one window.
+An app that isn't running is started the same way as clicking its icon, so it restores its own session (for example the terminal's tabs and folders, or Chrome's tabs when it's set to continue where you left off). If after 10 s the workspace still has windows of that app missing, they're opened as new windows.
+
+Limits: apps without a `.desktop` file (`wmclass:` keys) can be placed but not launched, and single-window apps only open one window.
 
 ## Layout file
 

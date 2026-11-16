@@ -43,6 +43,9 @@ const CONFIG_POR_DEFECTO = {
 
 // Tiempo que esperamos a que aparezcan las ventanas de un espacio recién abierto.
 const ESPERA_ESPACIO_US = 60 * GLib.USEC_PER_SEC;
+// Tiempo que se da a una app recién arrancada para restaurar sus ventanas
+// antes de abrir las que falten.
+const ESPERA_RESTAURAR_S = 10;
 
 export default class WindowAnchor extends Extension {
     enable() {
@@ -437,8 +440,11 @@ export default class WindowAnchor extends Extension {
                 continue;
             }
             this._pendientes.set(clave, {entradas: [...faltan], caduca});
-            for (let i = 0; i < faltan.length; i++)
-                app.open_new_window(-1);
+            if (!propias.length && !app.get_n_windows())
+                this._arrancarApp(app, clave);
+            else
+                for (let i = 0; i < faltan.length; i++)
+                    app.open_new_window(-1);
             lanzadas += faltan.length;
         }
 
@@ -446,6 +452,22 @@ export default class WindowAnchor extends Extension {
         if (sinLanzar.length)
             texto += ` No se pudieron lanzar (sin .desktop): ${sinLanzar.join(', ')}.`;
         this._avisar(texto);
+    }
+
+    // Arranca una app cerrada igual que al pulsar su icono, no con su acción
+    // «Nueva ventana»: así restaura su sesión (pestañas y rutas de la terminal,
+    // pestañas de Chrome…). Si tras la espera aún faltan ventanas del espacio,
+    // se abren como ventanas nuevas.
+    _arrancarApp(app, clave) {
+        app.activate();
+        const id = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, ESPERA_RESTAURAR_S, () => {
+            this._timeouts?.delete(id);
+            const faltan = this._pendientes?.get(clave)?.entradas.length ?? 0;
+            for (let i = 0; i < faltan; i++)
+                app.open_new_window(-1);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._timeouts.add(id);
     }
 
     // Cierra todas las ventanas de todos los escritorios igual que el botón ×
