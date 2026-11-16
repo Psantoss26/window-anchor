@@ -448,6 +448,23 @@ export default class WindowAnchor extends Extension {
         this._avisar(texto);
     }
 
+    // Cierra todas las ventanas de todos los escritorios igual que el botón ×
+    // de su barra de título: cada app recibe la petición de cierre normal, así
+    // que las que tengan trabajo sin guardar preguntarán antes de cerrarse.
+    _cerrarTodas() {
+        const ahora = global.get_current_time();
+        let cerradas = 0;
+        for (const ventana of this._ventanasAbiertas()) {
+            if (!ventana.can_close())
+                continue;
+            ventana.delete(ahora);
+            cerradas++;
+        }
+        this._avisar(cerradas
+            ? `Cerrando ${cerradas} ventanas. Las que tengan cambios sin guardar te preguntarán.`
+            : 'No hay ventanas abiertas que cerrar.');
+    }
+
     _pedirNombreEspacio() {
         if (this._dialogo)
             return;
@@ -572,6 +589,8 @@ export default class WindowAnchor extends Extension {
         accion('Guardar solo la ventana activa', () => this._guardarActiva());
         accion('Olvidar la app de la ventana activa', () => this._olvidarActiva());
         accion('Recolocar ahora las ventanas abiertas', () => this._recolocarTodas());
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        accion('Cerrar todas las ventanas', () => this._cerrarTodas());
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         accion('Editar archivo de disposición', () => {
             if (!GLib.file_test(RUTA_CONFIG, GLib.FileTest.EXISTS))

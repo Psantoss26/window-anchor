@@ -27,6 +27,7 @@ Menu options (the UI is in Spanish):
 | Guardar solo la ventana activa | Saves or updates only the focused window |
 | Olvidar la app de la ventana activa | Forgets what was saved for that app |
 | Recolocar ahora las ventanas abiertas | Applies the layout to windows that are already open |
+| Cerrar todas las ventanas | Closes every window on every desktop as if you clicked its × (apps with unsaved changes still ask) |
 | Espacios de trabajo | Submenu to open, save and delete workspaces (see below) |
 | Editar / Recargar archivo de disposición | Opens or reloads the JSON file |
 
