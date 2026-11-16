@@ -71,7 +71,7 @@ export default class WindowAnchor extends Extension {
         this._dialogo = null;
         this._indicador?.destroy();
         this._indicador = null;
-        this._submenuEspacios = null;
+        this._seccionEspacios = null;
         this._config = null;
     }
 
@@ -448,6 +448,23 @@ export default class WindowAnchor extends Extension {
         this._avisar(texto);
     }
 
+    // Cierra todas las ventanas de todos los escritorios igual que el botón ×
+    // de su barra de título: cada app recibe la petición de cierre normal, así
+    // que las que tengan trabajo sin guardar preguntarán antes de cerrarse.
+    _cerrarTodas() {
+        const ahora = global.get_current_time();
+        let cerradas = 0;
+        for (const ventana of this._ventanasAbiertas()) {
+            if (!ventana.can_close())
+                continue;
+            ventana.delete(ahora);
+            cerradas++;
+        }
+        this._avisar(cerradas
+            ? `Cerrando ${cerradas} ventanas. Las que tengan cambios sin guardar te preguntarán.`
+            : 'No hay ventanas abiertas que cerrar.');
+    }
+
     _pedirNombreEspacio() {
         if (this._dialogo)
             return;
@@ -491,16 +508,19 @@ export default class WindowAnchor extends Extension {
     }
 
     _reconstruirEspacios() {
-        const submenu = this._submenuEspacios?.menu;
-        if (!submenu)
+        // Cada espacio es un botón en el nivel principal del menú: un clic lo abre.
+        const seccion = this._seccionEspacios;
+        if (!seccion)
             return;
-        submenu.removeAll();
+        seccion.removeAll();
+        seccion.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Espacios de trabajo'));
 
         const nombres = Object.keys(this._config.espacios)
             .sort((a, b) => a.localeCompare(b));
         for (const nombre of nombres) {
-            const item = new PopupMenu.PopupMenuItem(nombre);
+            const item = new PopupMenu.PopupImageMenuItem(nombre, 'view-app-grid-symbolic');
             item.label.x_expand = true;
+            item.accessible_name = `Abrir el espacio ${nombre}`;
             item.connect('activate', () => this._protegido(() => this._abrirEspacio(nombre)));
 
             const borrar = new St.Button({
@@ -515,17 +535,17 @@ export default class WindowAnchor extends Extension {
                 this._protegido(() => this._borrarEspacio(nombre));
             });
             item.add_child(borrar);
-            submenu.addMenuItem(item);
+            seccion.addMenuItem(item);
         }
         if (!nombres.length) {
             const vacio = new PopupMenu.PopupMenuItem('Aún no hay espacios guardados', {reactive: false});
-            submenu.addMenuItem(vacio);
+            seccion.addMenuItem(vacio);
         }
 
-        submenu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        const guardar = new PopupMenu.PopupMenuItem('Guardar ventanas abiertas como espacio…');
+        const guardar = new PopupMenu.PopupImageMenuItem(
+            'Guardar ventanas abiertas como espacio…', 'list-add-symbolic');
         guardar.connect('activate', () => this._protegido(() => this._pedirNombreEspacio()));
-        submenu.addMenuItem(guardar);
+        seccion.addMenuItem(guardar);
     }
 
     _protegido(fn) {
@@ -548,6 +568,11 @@ export default class WindowAnchor extends Extension {
         }));
         const menu = this._indicador.menu;
 
+        this._seccionEspacios = new PopupMenu.PopupMenuSection();
+        menu.addMenuItem(this._seccionEspacios);
+        this._reconstruirEspacios();
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
         const interruptor = new PopupMenu.PopupSwitchMenuItem(
             'Colocar ventanas al abrirlas', this._config.colocarAlAbrir);
         interruptor.connect('toggled', (_item, activo) => {
@@ -563,15 +588,12 @@ export default class WindowAnchor extends Extension {
             menu.addMenuItem(item);
         };
 
-        this._submenuEspacios = new PopupMenu.PopupSubMenuMenuItem('Espacios de trabajo');
-        menu.addMenuItem(this._submenuEspacios);
-        this._reconstruirEspacios();
-        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-
         accion('Guardar disposición de todas las ventanas', () => this._guardarTodas());
         accion('Guardar solo la ventana activa', () => this._guardarActiva());
         accion('Olvidar la app de la ventana activa', () => this._olvidarActiva());
         accion('Recolocar ahora las ventanas abiertas', () => this._recolocarTodas());
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        accion('Cerrar todas las ventanas', () => this._cerrarTodas());
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         accion('Editar archivo de disposición', () => {
             if (!GLib.file_test(RUTA_CONFIG, GLib.FileTest.EXISTS))
