@@ -22,13 +22,13 @@ Menu options (the UI is in Spanish):
 
 | Option | What it does |
 | --- | --- |
+| *Workspace buttons* (top of the menu) | One button per saved workspace: click to open it (see below) |
 | Colocar ventanas al abrirlas | Turns automatic placement on or off |
 | Guardar disposición de todas las ventanas | Saves the position of every open app (closed apps keep theirs) |
 | Guardar solo la ventana activa | Saves or updates only the focused window |
 | Olvidar la app de la ventana activa | Forgets what was saved for that app |
 | Recolocar ahora las ventanas abiertas | Applies the layout to windows that are already open |
 | Cerrar todas las ventanas | Closes every window on every desktop as if you clicked its × (apps with unsaved changes still ask) |
-| Espacios de trabajo | Submenu to open, save and delete workspaces (see below) |
 | Editar / Recargar archivo de disposición | Opens or reloads the JSON file |
 
 ## Workspaces
@@ -36,7 +36,7 @@ Menu options (the UI is in Spanish):
 A workspace is a named set of apps and their positions that you can open with one click.
 
 - **Guardar ventanas abiertas como espacio…** asks for a name and saves every open window (app, monitor, position, size). Saving under an existing name replaces it.
-- Clicking a workspace's name opens it: windows of its apps that are already open are brought to the current GNOME workspace and placed; missing ones are launched and placed as soon as they appear (within 60 s). Nothing already open is closed.
+- Each saved workspace appears as a button at the top of the menu; clicking it opens it: windows of its apps that are already open are brought to the current GNOME workspace and placed; missing ones are launched and placed as soon as they appear (within 60 s). Nothing already open is closed.
 - The trash button next to a name deletes that workspace.
 
 Limits: apps are relaunched as they normally open (Chrome tabs or VS Code folders aren't restored), apps without a `.desktop` file (`wmclass:` keys) can be placed but not launched, and single-window apps only open one window.
