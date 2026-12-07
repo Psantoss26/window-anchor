@@ -81,3 +81,7 @@ After editing `extension.js`, run `./install.sh` and log in again. To see errors
 ```bash
 journalctl -f -o cat /usr/bin/gnome-shell
 ```
+
+## License
+
+[MIT](LICENSE)

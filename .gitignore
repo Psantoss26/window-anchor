@@ -1,0 +1,10 @@
+*.zip
+**/schemas/gschemas.compiled
+__pycache__/
+*.pyc
+.env
+.env.*
+*.log
+.vscode/
+.idea/
+.claude/
