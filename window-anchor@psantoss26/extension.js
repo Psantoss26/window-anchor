@@ -23,6 +23,8 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {siguientePaso} from './colocacion.js';
+
 const NOMBRE = 'Window Anchor';
 const RUTA_CONFIG = GLib.build_filenamev([
     GLib.get_user_config_dir(), 'window-anchor', 'layout.json',
@@ -34,7 +36,8 @@ const RUTA_ANTIGUA = GLib.build_filenamev([
 const CONFIG_POR_DEFECTO = {
     colocarAlAbrir: true,
     // Algunas apps (Chrome, Electron...) se redimensionan solas justo después
-    // de abrirse; volvemos a colocarlas pasado este tiempo.
+    // de abrirse; la ventana se vigila hasta que aguanta en su sitio este tiempo
+    // (nunca menos de ESTABLE_MS).
     reintentoMs: 400,
     apps: {},
     // nombre -> {apps: {clave: [entradas]}}
@@ -46,16 +49,27 @@ const ESPERA_ESPACIO_US = 60 * GLib.USEC_PER_SEC;
 // Tiempo que se da a una app recién arrancada para restaurar sus ventanas
 // antes de abrir las que falten.
 const ESPERA_RESTAURAR_S = 10;
+// Colocación de una ventana: cada cuánto se comprueba, cuánto tiene que aguantar
+// en su sitio para darla por colocada y cuándo se deja de insistir.
+const PASO_MS = 150;
+const ESTABLE_MS = 3000;
+const LIMITE_MS = 15000;
 
 export default class WindowAnchor extends Extension {
     enable() {
         this._timeouts = new Set();
+        // ventana -> id del temporizador que la está llevando a su sitio.
+        this._ajustes = new Map();
         // clave de app -> {entradas, caduca}: ventanas de un espacio que aún no han aparecido.
         this._pendientes = new Map();
         this._config = this._cargarConfig();
 
         this._idCreada = global.display.connect('window-created',
             (_d, ventana) => this._alCrearVentana(ventana));
+
+        // Si el usuario coge la ventana con el ratón o el teclado, manda él.
+        this._idAgarre = global.display.connect('grab-op-begin',
+            (_d, ventana) => this._cancelarAjuste(ventana));
 
         this._crearIndicador();
     }
@@ -65,6 +79,13 @@ export default class WindowAnchor extends Extension {
             global.display.disconnect(this._idCreada);
             this._idCreada = null;
         }
+        if (this._idAgarre) {
+            global.display.disconnect(this._idAgarre);
+            this._idAgarre = null;
+        }
+        for (const ventana of [...this._ajustes.keys()])
+            this._cancelarAjuste(ventana);
+        this._ajustes = null;
         for (const id of this._timeouts)
             GLib.source_remove(id);
         this._timeouts = null;
@@ -191,15 +212,6 @@ export default class WindowAnchor extends Extension {
         if (!entrada)
             return;
         this._aplicar(ventana, entrada);
-
-        // Segundo intento por si la app se ha recolocado ella sola.
-        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._config.reintentoMs, () => {
-            this._timeouts?.delete(id);
-            if (ventana.get_compositor_private())
-                this._aplicar(ventana, entrada);
-            return GLib.SOURCE_REMOVE;
-        });
-        this._timeouts.add(id);
     }
 
     // Siguiente posición pendiente de un espacio de trabajo para esta app, si la hay.
@@ -252,27 +264,73 @@ export default class WindowAnchor extends Extension {
         }
     }
 
+    // Lleva la ventana al sitio de la entrada, paso a paso (ver colocacion.js), y
+    // la vigila un rato por si la app se mueve o se maximiza ella sola.
     _aplicar(ventana, entrada) {
-        const indice = this._indiceDeConector(entrada.monitor);
-        if (indice < 0 || ventana.is_fullscreen())
+        if (this._indiceDeConector(entrada.monitor) < 0 || ventana.is_fullscreen())
             return false;
 
-        if (ventana.get_maximize_flags() !== 0)
-            ventana.unmaximize();
+        this._cancelarAjuste(ventana);
+        const estable = Math.max(ESTABLE_MS, this._config.reintentoMs);
+        const inicio = GLib.get_monotonic_time();
+        let bienDesde = null;
+        const comprobar = () => {
+            const ahora = GLib.get_monotonic_time();
+            const indice = this._indiceDeConector(entrada.monitor);
+            if (!ventana.get_compositor_private() || ventana.is_fullscreen() || indice < 0)
+                return false;
+            if (this._darPaso(ventana, entrada, indice))
+                bienDesde = null;
+            else
+                bienDesde ??= ahora;
+            if (bienDesde !== null && ahora - bienDesde >= estable * 1000)
+                return false;
+            return ahora - inicio < (estable + LIMITE_MS) * 1000;
+        };
 
-        if (ventana.get_monitor() !== indice)
-            ventana.move_to_monitor(indice);
+        comprobar();
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PASO_MS, () => {
+            if (comprobar())
+                return GLib.SOURCE_CONTINUE;
+            this._ajustes?.delete(ventana);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._ajustes.set(ventana, id);
+        return true;
+    }
 
+    _cancelarAjuste(ventana) {
+        const id = this._ajustes?.get(ventana);
+        if (!id)
+            return;
+        GLib.source_remove(id);
+        this._ajustes.delete(ventana);
+    }
+
+    // Pide a la ventana lo siguiente que le falta. Devuelve false si ya está bien.
+    _darPaso(ventana, entrada, indice) {
         const g = global.display.get_monitor_geometry(indice);
         const ancho = Math.min(entrada.ancho, g.width);
         const alto = Math.min(entrada.alto, g.height);
         const x = g.x + Math.min(Math.max(entrada.x, 0), g.width - ancho);
         const y = g.y + Math.min(Math.max(entrada.y, 0), g.height - alto);
-        ventana.move_resize_frame(false, x, y, ancho, alto);
+        const r = ventana.get_frame_rect();
+        const paso = siguientePaso({
+            monitor: ventana.get_monitor(),
+            maximizado: ventana.get_maximize_flags(),
+            rect: {x: r.x, y: r.y, ancho: r.width, alto: r.height},
+        }, {monitor: indice, maximizada: !!entrada.maximizada, rect: {x, y, ancho, alto}});
 
-        if (entrada.maximizada)
+        if (paso === 'desmaximizar') {
+            ventana.unmaximize();
+        } else if (paso === 'mover') {
+            if (ventana.get_monitor() !== indice)
+                ventana.move_to_monitor(indice);
+            ventana.move_resize_frame(false, x, y, ancho, alto);
+        } else if (paso === 'maximizar') {
             ventana.maximize();
-        return true;
+        }
+        return paso !== null;
     }
 
     _describir(ventana) {

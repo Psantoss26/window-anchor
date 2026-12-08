@@ -72,13 +72,19 @@ Stored in `~/.config/window-anchor/layout.json`. A layout saved under the old na
 - **x, y** — position relative to that monitor's top-left corner.
 - **titulo** (optional) — a regular expression on the window title, to send specific windows of the same app to different places.
 - Entries without `titulo` are assigned in opening order: the app's 2nd window uses the 2nd entry, and so on.
-- **reintentoMs** — some apps (Chrome, Electron) resize themselves right after opening, so the window is placed again after this delay.
+- **reintentoMs** — some apps (Chrome, Electron) move, resize or maximize themselves right after opening, so each window is watched and corrected until it has stayed in place for this long (never less than 3 s; it gives up after 15 s more). Grabbing the window yourself stops the watch.
 
 Apps are identified by their `.desktop` file, or by `wmclass:<class>` when they don't have one.
 
 ## Development
 
-After editing `extension.js`, run `./install.sh` and log in again. To see errors:
+After editing the extension, run `./install.sh` and log in again. The placement logic has tests:
+
+```bash
+node --test tests/*.test.mjs
+```
+
+To see errors:
 
 ```bash
 journalctl -f -o cat /usr/bin/gnome-shell

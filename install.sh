@@ -18,7 +18,7 @@ if [[ "$actuales" == *"$ANTIGUO"* ]]; then
 fi
 
 mkdir -p "$DESTINO"
-cp "$ORIGEN/metadata.json" "$ORIGEN/extension.js" "$DESTINO/"
+cp "$ORIGEN/metadata.json" "$ORIGEN/extension.js" "$ORIGEN/colocacion.js" "$DESTINO/"
 cp -r "$ORIGEN/icons" "$DESTINO/"
 
 if ! gnome-extensions enable "$UUID" 2>/dev/null; then
