@@ -23,7 +23,7 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {siguientePaso} from './colocacion.js';
+import {emparejar, esAppWebDeChrome, ordenarParaAbrir, siguientePaso} from './colocacion.js';
 
 const NOMBRE = 'Window Anchor';
 const RUTA_CONFIG = GLib.build_filenamev([
@@ -49,6 +49,10 @@ const ESPERA_ESPACIO_US = 60 * GLib.USEC_PER_SEC;
 // Tiempo que se da a una app recién arrancada para restaurar sus ventanas
 // antes de abrir las que falten.
 const ESPERA_RESTAURAR_S = 10;
+// Mientras siguen llegando ventanas de un espacio (y hasta este tiempo después de
+// la última), se reparten de nuevo cada vez que cambia su título: Chrome abre sus
+// ventanas con un título provisional y pone el de la pestaña al cargarla.
+const REEMPAREJAR_US = 10 * GLib.USEC_PER_SEC;
 // Colocación de una ventana: cada cuánto se comprueba, cuánto tiene que aguantar
 // en su sitio para darla por colocada y cuándo se deja de insistir.
 const PASO_MS = 150;
@@ -60,7 +64,9 @@ export default class WindowAnchor extends Extension {
         this._timeouts = new Set();
         // ventana -> id del temporizador que la está llevando a su sitio.
         this._ajustes = new Map();
-        // clave de app -> {entradas, caduca}: ventanas de un espacio que aún no han aparecido.
+        // clave de app -> grupo de un espacio que se está abriendo:
+        // {entradas, miembros: [{ventana, entrada, idTitulo}], caduca, reemparejarHasta, congelado}.
+        // Las entradas son las de las ventanas que aún no estaban abiertas.
         this._pendientes = new Map();
         this._config = this._cargarConfig();
 
@@ -69,7 +75,13 @@ export default class WindowAnchor extends Extension {
 
         // Si el usuario coge la ventana con el ratón o el teclado, manda él.
         this._idAgarre = global.display.connect('grab-op-begin',
-            (_d, ventana) => this._cancelarAjuste(ventana));
+            (_d, ventana) => {
+                this._cancelarAjuste(ventana);
+                for (const grupo of this._pendientes.values()) {
+                    if (grupo.miembros.some(m => m.ventana === ventana))
+                        grupo.congelado = true;
+                }
+            });
 
         this._crearIndicador();
     }
@@ -89,6 +101,8 @@ export default class WindowAnchor extends Extension {
         for (const id of this._timeouts)
             GLib.source_remove(id);
         this._timeouts = null;
+        for (const [clave, grupo] of [...this._pendientes])
+            this._cerrarGrupo(clave, grupo);
         this._pendientes = null;
 
         this._dialogo?.close();
@@ -205,28 +219,99 @@ export default class WindowAnchor extends Extension {
         // El tipo y el padre pueden cambiar entre la creación y el primer fotograma.
         if (!this._config || !this._esVentanaColocable(ventana))
             return;
-        const entrada = this._tomarPendiente(this._claveApp(ventana)) ??
-            (this._config.colocarAlAbrir
-                ? this._entradaPara(ventana, {excluirPropia: true})
-                : null);
-        if (!entrada)
+        if (this._unirAGrupo(ventana) || !this._config.colocarAlAbrir)
             return;
-        this._aplicar(ventana, entrada);
+        const entrada = this._entradaPara(ventana, {excluirPropia: true});
+        if (entrada)
+            this._aplicar(ventana, entrada);
     }
 
-    // Siguiente posición pendiente de un espacio de trabajo para esta app, si la hay.
-    _tomarPendiente(clave) {
-        const pendiente = clave && this._pendientes.get(clave);
-        if (!pendiente)
-            return null;
-        if (GLib.get_monotonic_time() > pendiente.caduca) {
+    // -------------------------------------------- ventanas de un espacio abriéndose
+
+    _abrirGrupo(clave, entradas, caduca) {
+        const anterior = this._pendientes.get(clave);
+        if (anterior)
+            this._cerrarGrupo(clave, anterior);
+        const grupo = {entradas, miembros: [], caduca, reemparejarHasta: 0, congelado: false};
+        this._pendientes.set(clave, grupo);
+        const espera = Math.ceil((caduca + REEMPAREJAR_US - GLib.get_monotonic_time()) / 1000);
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, espera, () => {
+            this._timeouts?.delete(id);
+            this._cerrarGrupo(clave, grupo);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._timeouts.add(id);
+    }
+
+    _cerrarGrupo(clave, grupo) {
+        for (const m of grupo.miembros)
+            this._soltarMiembro(m);
+        grupo.miembros = [];
+        grupo.entradas = [];
+        if (this._pendientes?.get(clave) === grupo)
             this._pendientes.delete(clave);
-            return null;
+    }
+
+    _faltanEnGrupo(clave) {
+        const grupo = this._pendientes?.get(clave);
+        if (!grupo)
+            return 0;
+        this._podarGrupo(grupo);
+        return grupo.entradas.length - grupo.miembros.length;
+    }
+
+    // Quita del grupo las ventanas ya cerradas, para que su hueco se pueda rellenar.
+    _podarGrupo(grupo) {
+        const vivos = [];
+        for (const m of grupo.miembros) {
+            if (m.ventana.get_compositor_private())
+                vivos.push(m);
+            else
+                this._soltarMiembro(m);
         }
-        const entrada = pendiente.entradas.shift();
-        if (!pendiente.entradas.length)
-            this._pendientes.delete(clave);
-        return entrada ?? null;
+        grupo.miembros = vivos;
+    }
+
+    _soltarMiembro(m) {
+        // La ventana puede estar ya destruida: entonces su señal ya no existe.
+        try {
+            m.ventana.disconnect(m.idTitulo);
+        } catch (e) {}
+    }
+
+    // Si la ventana es de una app de un espacio que se está abriendo y aún le
+    // faltan ventanas, la mete en su grupo y la coloca. Devuelve si lo ha hecho.
+    _unirAGrupo(ventana) {
+        const clave = this._claveApp(ventana);
+        const grupo = clave && this._pendientes.get(clave);
+        const ahora = GLib.get_monotonic_time();
+        if (!grupo || ahora > grupo.caduca || this._faltanEnGrupo(clave) <= 0)
+            return false;
+        const miembro = {ventana, entrada: -1};
+        miembro.idTitulo = ventana.connect('notify::title', () => this._reemparejar(grupo));
+        grupo.miembros.push(miembro);
+        grupo.reemparejarHasta = ahora + REEMPAREJAR_US;
+        this._reemparejar(grupo);
+        return true;
+    }
+
+    // Reparte las ventanas del grupo entre sus entradas según su título (ver
+    // emparejar en colocacion.js) y mueve las que cambian de entrada.
+    _reemparejar(grupo) {
+        this._podarGrupo(grupo);
+        // Si el usuario ya ha movido alguna a mano, manda él.
+        if (grupo.congelado || GLib.get_monotonic_time() > grupo.reemparejarHasta)
+            return;
+        const asignacion = emparejar(
+            grupo.entradas.map(e => e.tituloVentana),
+            grupo.miembros.map(m => m.ventana.get_title() ?? ''));
+        grupo.miembros.forEach((m, i) => {
+            const j = asignacion[i];
+            if (j < 0 || j === m.entrada)
+                return;
+            m.entrada = j;
+            this._aplicar(m.ventana, grupo.entradas[j]);
+        });
     }
 
     // Elige qué entrada guardada corresponde a esta ventana:
@@ -443,6 +528,8 @@ export default class WindowAnchor extends Extension {
             const desc = clave && this._describir(ventana);
             if (!desc)
                 continue;
+            // Para reconocer cada ventana al reabrir el espacio (ver emparejar).
+            desc.tituloVentana = ventana.get_title() ?? '';
             (apps[clave] ??= []).push(desc);
         }
         const n = Object.keys(apps).length;
@@ -475,21 +562,32 @@ export default class WindowAnchor extends Extension {
         const caduca = GLib.get_monotonic_time() + ESPERA_ESPACIO_US;
         let colocadas = 0, lanzadas = 0;
         const sinLanzar = [];
+        // Si se arranca Chrome, restaurará él mismo las apps web que tenía abiertas.
+        let arrancaChrome = false;
 
-        for (const [clave, entradas] of Object.entries(espacio.apps ?? {})) {
+        const apps = espacio.apps ?? {};
+        for (const clave of ordenarParaAbrir(Object.keys(apps))) {
+            const entradas = apps[clave];
             // Las ventanas que ya están abiertas se traen al escritorio actual y
-            // se colocan por orden de apertura.
+            // cada una va a la entrada de título más parecido (si no, por orden).
             const propias = abiertas.filter(v => this._claveApp(v) === clave);
-            propias.slice(0, entradas.length).forEach((ventana, i) => {
+            const asignacion = emparejar(entradas.map(e => e.tituloVentana),
+                propias.map(v => v.get_title() ?? ''));
+            const usadas = new Set();
+            propias.forEach((ventana, i) => {
+                const j = asignacion[i];
+                if (j < 0)
+                    return;
+                usadas.add(j);
                 if (!ventana.is_on_all_workspaces())
                     ventana.change_workspace(escritorio);
                 if (ventana.minimized)
                     ventana.unminimize();
-                if (this._aplicar(ventana, entradas[i]))
+                if (this._aplicar(ventana, entradas[j]))
                     colocadas++;
             });
 
-            const faltan = entradas.slice(propias.length);
+            const faltan = entradas.filter((_e, j) => !usadas.has(j));
             if (!faltan.length)
                 continue;
             const app = clave.startsWith('wmclass:') ? null : sistema.lookup_app(clave);
@@ -497,10 +595,13 @@ export default class WindowAnchor extends Extension {
                 sinLanzar.push(clave.replace(/^wmclass:/, ''));
                 continue;
             }
-            this._pendientes.set(clave, {entradas: [...faltan], caduca});
-            if (!propias.length && !app.get_n_windows())
+            this._abrirGrupo(clave, faltan, caduca);
+            if (!propias.length && !app.get_n_windows() && arrancaChrome && esAppWebDeChrome(clave)) {
+                this._abrirSiFaltan(app, clave);
+            } else if (!propias.length && !app.get_n_windows()) {
                 this._arrancarApp(app, clave);
-            else
+                arrancaChrome ||= clave.startsWith('google-chrome');
+            } else
                 for (let i = 0; i < faltan.length; i++)
                     app.open_new_window(-1);
             lanzadas += faltan.length;
@@ -520,9 +621,21 @@ export default class WindowAnchor extends Extension {
         app.activate();
         const id = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, ESPERA_RESTAURAR_S, () => {
             this._timeouts?.delete(id);
-            const faltan = this._pendientes?.get(clave)?.entradas.length ?? 0;
+            const faltan = this._faltanEnGrupo(clave);
             for (let i = 0; i < faltan; i++)
                 app.open_new_window(-1);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._timeouts.add(id);
+    }
+
+    // App web de Chrome con Chrome recién arrancado: se espera a que Chrome
+    // restaure su sesión y solo se abre si su ventana sigue sin aparecer.
+    _abrirSiFaltan(app, clave) {
+        const id = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, ESPERA_RESTAURAR_S, () => {
+            this._timeouts?.delete(id);
+            if (this._faltanEnGrupo(clave) > 0)
+                this._arrancarApp(app, clave);
             return GLib.SOURCE_REMOVE;
         });
         this._timeouts.add(id);

@@ -41,6 +41,10 @@ A workspace is a named set of apps and their positions that you can open with on
 
 An app that isn't running is started the same way as clicking its icon, so it restores its own session (for example the terminal's tabs and folders, or Chrome's tabs when it's set to continue where you left off). If after 10 s the workspace still has windows of that app missing, they're opened as new windows.
 
+**Several windows of the same app** (for example two Chrome windows on different monitors): each saved window also stores its title. When the windows come back, each one goes to the saved position whose title shares the most words with it, ignoring words every title has (like "Google Chrome"); at least a third of the words must match. Windows with no clear match take the remaining positions in opening order. Since Chrome changes the title while the restored tabs load, the assignment is recalculated on every title change during the first 10 s, and stops as soon as you grab one of those windows.
+
+**Chrome web apps** (`chrome-<id>-<profile>.desktop`) are opened after the browser. If the browser itself had to be started, they wait 10 s and are only launched if Chrome didn't restore them, so they neither block the session restore nor appear twice.
+
 Limits: apps without a `.desktop` file (`wmclass:` keys) can be placed but not launched, and single-window apps only open one window.
 
 ## Layout file
@@ -70,6 +74,7 @@ Stored in `~/.config/window-anchor/layout.json`. A layout saved under the old na
 
 - **monitor** — the monitor's connector (`DP-4`, `HDMI-2`…), not its index. If that monitor isn't connected, the window is left alone.
 - **x, y** — position relative to that monitor's top-left corner.
+- **tituloVentana** (workspaces only, written when saving) — the window's title at save time, used to tell apart windows of the same app when the workspace is opened.
 - **titulo** (optional) — a regular expression on the window title, to send specific windows of the same app to different places.
 - Entries without `titulo` are assigned in opening order: the app's 2nd window uses the 2nd entry, and so on.
 - **reintentoMs** — some apps (Chrome, Electron) move, resize or maximize themselves right after opening, so each window is watched and corrected until it has stayed in place for this long (never less than 3 s; it gives up after 15 s more). Grabbing the window yourself stops the watch.

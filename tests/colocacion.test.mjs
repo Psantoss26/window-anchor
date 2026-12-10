@@ -1,7 +1,7 @@
 // node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {siguientePaso} from '../window-anchor@psantoss26/colocacion.js';
+import {emparejar, esAppWebDeChrome, ordenarParaAbrir, siguientePaso} from '../window-anchor@psantoss26/colocacion.js';
 
 const NADA = 0, HORIZONTAL = 1, AMBAS = 3;
 const rect = (x, y, ancho, alto) => ({x, y, ancho, alto});
@@ -33,4 +33,58 @@ test('sin maximizar: corrige monitor y rectángulo, y para al acertar', () => {
     assert.equal(siguientePaso(estado(), d), 'mover');
     assert.equal(siguientePaso(estado({monitor: 1}), d), 'mover');
     assert.equal(siguientePaso(estado({monitor: 1, rect: d.rect}), d), null);
+});
+
+// Títulos inventados: el formato es el de Chrome, «<pestaña activa> - Google Chrome».
+const CHROME = t => `${t} - Google Chrome`;
+
+test('cada ventana vuelve a la entrada de su título aunque aparezcan en otro orden', () => {
+    const guardadas = [CHROME('Correo de ejemplo'), CHROME('Panel de pruebas')];
+    const ventanas = [CHROME('Panel de pruebas'), CHROME('Correo de ejemplo')];
+    assert.deepEqual(emparejar(guardadas, ventanas), [1, 0]);
+});
+
+test('un título que ha cambiado un poco sigue emparejando con el suyo', () => {
+    const guardadas = [CHROME('Bandeja (3) Correo de ejemplo'), CHROME('Panel de pruebas')];
+    const ventanas = [CHROME('Panel de pruebas nuevo'), CHROME('Bandeja (5) Correo de ejemplo')];
+    assert.deepEqual(emparejar(guardadas, ventanas), [1, 0]);
+});
+
+test('sin parecido (lo común a todas no cuenta) se reparte por orden de apertura', () => {
+    const guardadas = [CHROME('Correo de ejemplo'), CHROME('Panel de pruebas')];
+    assert.deepEqual(emparejar(guardadas, ['Google Chrome', 'Google Chrome']), [0, 1]);
+    assert.deepEqual(emparejar([undefined, undefined], [CHROME('A b'), CHROME('C d')]), [0, 1]);
+});
+
+test('si una empareja por título, las demás se quedan las entradas libres en orden', () => {
+    const guardadas = [CHROME('Uno alfa'), CHROME('Dos beta'), CHROME('Tres gamma')];
+    const ventanas = ['Google Chrome', CHROME('Uno alfa'), 'Google Chrome'];
+    assert.deepEqual(emparejar(guardadas, ventanas), [1, 0, 2]);
+});
+
+test('dos ventanas no se quedan nunca la misma entrada', () => {
+    const guardadas = [CHROME('Documento compartido'), CHROME('Otra cosa')];
+    const ventanas = [CHROME('Documento compartido'), CHROME('Documento compartido')];
+    assert.deepEqual(emparejar(guardadas, ventanas), [0, 1]);
+});
+
+test('las ventanas que sobran se quedan sin entrada (-1)', () => {
+    assert.deepEqual(emparejar([CHROME('Uno alfa')], [CHROME('Dos beta'), CHROME('Uno alfa')]), [-1, 0]);
+    assert.deepEqual(emparejar([], ['x']), [-1]);
+});
+
+// Id inventado con el formato de Chrome: 32 letras de la «a» a la «p».
+const APP_WEB = `chrome-${'abcdefghijklmnop'.repeat(2)}-Default.desktop`;
+
+test('reconoce los .desktop de las apps web de Chrome', () => {
+    assert.equal(esAppWebDeChrome(APP_WEB), true);
+    assert.equal(esAppWebDeChrome(APP_WEB.replace('Default', 'Profile_1')), true);
+    assert.equal(esAppWebDeChrome('google-chrome.desktop'), false);
+    assert.equal(esAppWebDeChrome('wmclass:chrome-algo'), false);
+});
+
+test('al abrir un espacio, las apps web de Chrome van detrás del navegador', () => {
+    assert.deepEqual(
+        ordenarParaAbrir(['editor.desktop', APP_WEB, 'google-chrome.desktop', 'terminal.desktop']),
+        ['editor.desktop', 'google-chrome.desktop', 'terminal.desktop', APP_WEB]);
 });

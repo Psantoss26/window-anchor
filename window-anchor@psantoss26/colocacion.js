@@ -26,3 +26,60 @@ export function siguientePaso(estado, destino) {
     const enSuRect = ['x', 'y', 'ancho', 'alto'].every(k => estado.rect[k] === destino.rect[k]);
     return enSuMonitor && enSuRect ? null : 'mover';
 }
+
+// Parecido mínimo (palabras en común / palabras en total) para emparejar por título.
+const UMBRAL_PARECIDO = 1 / 3;
+
+const palabras = titulo => new Set((titulo ?? '').toLowerCase().split(/\s+/)
+    .filter(p => p && !/^[-–—|·:]+$/.test(p)));
+
+// Reparte las ventanas de una app entre sus entradas guardadas. Cada ventana se
+// queda la entrada cuyo título guardado se parece más al suyo; las que no se
+// parecen a ninguna se quedan las entradas libres por orden de apertura.
+// Las palabras que tienen todos los títulos («Google Chrome») no cuentan.
+// titulosEntradas: título guardado de cada entrada (o undefined).
+// titulosVentanas: título actual de cada ventana, por orden de apertura.
+// Devuelve, por cada ventana, el índice de su entrada, o -1 si sobra.
+export function emparejar(titulosEntradas, titulosVentanas) {
+    const entradas = titulosEntradas.map(palabras);
+    const ventanas = titulosVentanas.map(palabras);
+    const todos = [...entradas, ...ventanas];
+    const comunes = [...(todos[0] ?? [])].filter(p => todos.every(s => s.has(p)));
+    for (const s of todos)
+        comunes.forEach(p => s.delete(p));
+
+    const parejas = [];
+    ventanas.forEach((v, i) => entradas.forEach((e, j) => {
+        const enComun = [...v].filter(p => e.has(p)).length;
+        const parecido = enComun / (v.size + e.size - enComun || 1);
+        if (parecido >= UMBRAL_PARECIDO)
+            parejas.push({i, j, parecido});
+    }));
+    // Primero las más parecidas; a igualdad, la que respeta el orden de apertura.
+    parejas.sort((a, b) => b.parecido - a.parecido ||
+        Math.abs(a.i - a.j) - Math.abs(b.i - b.j) || a.j - b.j);
+
+    const asignacion = ventanas.map(() => -1);
+    const usadas = new Set();
+    for (const {i, j} of parejas) {
+        if (asignacion[i] < 0 && !usadas.has(j)) {
+            asignacion[i] = j;
+            usadas.add(j);
+        }
+    }
+    const libres = entradas.map((_e, j) => j).filter(j => !usadas.has(j));
+    return asignacion.map(j => j >= 0 ? j : libres.shift() ?? -1);
+}
+
+// Las apps web instaladas desde Chrome tienen .desktop propios con el id de la
+// app (32 letras de la «a» a la «p») y el perfil: chrome-<id>-Default.desktop.
+export function esAppWebDeChrome(clave) {
+    return /^chrome-[a-p]{32}-[^/]+\.desktop$/.test(clave);
+}
+
+// Orden en que se abren las apps de un espacio: las apps web de Chrome al final.
+// Si una arrancase Chrome antes que su icono, Chrome abriría solo esa app y no
+// restauraría la sesión (las demás ventanas y sus pestañas).
+export function ordenarParaAbrir(claves) {
+    return [...claves.filter(c => !esAppWebDeChrome(c)), ...claves.filter(esAppWebDeChrome)];
+}
