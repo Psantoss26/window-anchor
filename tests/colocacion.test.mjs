@@ -1,7 +1,7 @@
 // node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {emparejar, esAppWebDeChrome, ordenarParaAbrir, seCierraEntera, siguientePaso} from '../window-anchor@psantoss26/colocacion.js';
+import {emparejar, esAppWebDeChrome, ordenDeApilado, ordenarParaAbrir, seCierraEntera, siguientePaso} from '../window-anchor@psantoss26/colocacion.js';
 
 const NADA = 0, HORIZONTAL = 1, AMBAS = 3;
 const rect = (x, y, ancho, alto) => ({x, y, ancho, alto});
@@ -100,4 +100,14 @@ test('el resto de apps se cierran ventana a ventana', () => {
     for (const clave of ['org.gnome.Terminal.desktop', 'org.gnome.TextEditor.desktop',
         'firefox.desktop', 'codium-otro.desktop', 'wmclass:code', ''])
         assert.equal(seCierraEntera(clave), false, clave);
+});
+
+test('ordenDeApilado sube primero la ventana que estaba más al fondo y deja arriba la de encima', () => {
+    const colocadas = [{capa: 2, ventana: 'chrome'}, {capa: 0, ventana: 'code'}, {capa: 1, ventana: 'terminal'}];
+    assert.deepEqual(ordenDeApilado(colocadas), ['code', 'terminal', 'chrome']);
+});
+
+test('ordenDeApilado no toca las ventanas de espacios guardados sin capa', () => {
+    const colocadas = [{ventana: 'vieja'}, {capa: 1, ventana: 'b'}, {capa: 0, ventana: 'a'}];
+    assert.deepEqual(ordenDeApilado(colocadas), ['a', 'b']);
 });

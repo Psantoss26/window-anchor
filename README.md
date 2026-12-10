@@ -78,6 +78,7 @@ Stored in `~/.config/window-anchor/layout.json`. A layout saved under the old na
 - **monitor** — the monitor's connector (`DP-4`, `HDMI-2`…), not its index. If that monitor isn't connected, the window is left alone.
 - **x, y** — position relative to that monitor's top-left corner.
 - **tituloVentana** (workspaces only, written when saving) — the window's title at save time, used to tell apart windows of the same app when the workspace is opened.
+- **capa** (workspaces only, written when saving) — the window's place in the stack, from the bottom (0) to the top. When the workspace is opened and its windows stop arriving, they are raised in this order so overlapping windows end up as they were, and the top one gets the focus. Grabbing one of them while the workspace opens stops this. Workspaces saved before this field existed leave the stacking alone: update them to record it.
 - **titulo** (optional) — a regular expression on the window title, to send specific windows of the same app to different places.
 - Entries without `titulo` are assigned in opening order: the app's 2nd window uses the 2nd entry, and so on.
 - **reintentoMs** — some apps (Chrome, Electron) move, resize or maximize themselves right after opening, so each window is watched and corrected until it has stayed in place for this long (never less than 3 s; it gives up after 15 s more). Grabbing the window yourself stops the watch.

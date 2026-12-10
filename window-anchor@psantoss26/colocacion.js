@@ -92,3 +92,13 @@ export function seCierraEntera(clave) {
         /^(google-chrome|chromium|brave-browser|microsoft-edge|vivaldi)(-[a-z]+)?\.desktop$/.test(clave) ||
         /^code(-insiders)?\.desktop$/.test(clave);
 }
+
+// Orden en que hay que subir las ventanas de un espacio para que queden apiladas
+// como al guardarlo: "capa" es su puesto de abajo (0) a arriba. Se suben de la
+// más al fondo a la de encima; las de espacios guardados sin capa no se tocan.
+export function ordenDeApilado(colocadas) {
+    return colocadas
+        .filter(c => Number.isInteger(c.capa))
+        .sort((a, b) => a.capa - b.capa)
+        .map(c => c.ventana);
+}

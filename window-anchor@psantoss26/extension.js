@@ -23,7 +23,7 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {emparejar, esAppWebDeChrome, ordenarParaAbrir, seCierraEntera, siguientePaso} from './colocacion.js';
+import {emparejar, esAppWebDeChrome, ordenDeApilado, ordenarParaAbrir, seCierraEntera, siguientePaso} from './colocacion.js';
 
 const NOMBRE = 'Window Anchor';
 const RUTA_CONFIG = GLib.build_filenamev([
@@ -58,6 +58,9 @@ const REEMPAREJAR_US = 10 * GLib.USEC_PER_SEC;
 const PASO_MS = 150;
 const ESTABLE_MS = 3000;
 const LIMITE_MS = 15000;
+// Tras la última ventana que llega o cambia de sitio, cuánto se espera antes de
+// volver a apilar las del espacio como al guardarlo.
+const APILAR_MS = 500;
 
 export default class WindowAnchor extends Extension {
     enable() {
@@ -68,6 +71,9 @@ export default class WindowAnchor extends Extension {
         // {entradas, miembros: [{ventana, entrada, idTitulo}], caduca, reemparejarHasta, congelado}.
         // Las entradas son las de las ventanas que aún no estaban abiertas.
         this._pendientes = new Map();
+        // Espacio que se está abriendo, para apilar sus ventanas como al guardarlo:
+        // {fijas: [{entrada, ventana}], grupos: [grupo], hasta, idTimeout}.
+        this._apilado = null;
         this._config = this._cargarConfig();
 
         this._idCreada = global.display.connect('window-created',
@@ -77,6 +83,8 @@ export default class WindowAnchor extends Extension {
         this._idAgarre = global.display.connect('grab-op-begin',
             (_d, ventana) => {
                 this._cancelarAjuste(ventana);
+                if (this._colocadasDelEspacio().some(c => c.ventana === ventana))
+                    this._dejarDeApilar();
                 for (const grupo of this._pendientes.values()) {
                     if (grupo.miembros.some(m => m.ventana === ventana))
                         grupo.congelado = true;
@@ -101,6 +109,7 @@ export default class WindowAnchor extends Extension {
         for (const id of this._timeouts)
             GLib.source_remove(id);
         this._timeouts = null;
+        this._dejarDeApilar();
         for (const [clave, grupo] of [...this._pendientes])
             this._cerrarGrupo(clave, grupo);
         this._pendientes = null;
@@ -241,6 +250,7 @@ export default class WindowAnchor extends Extension {
             return GLib.SOURCE_REMOVE;
         });
         this._timeouts.add(id);
+        return grupo;
     }
 
     _cerrarGrupo(clave, grupo) {
@@ -305,13 +315,19 @@ export default class WindowAnchor extends Extension {
         const asignacion = emparejar(
             grupo.entradas.map(e => e.tituloVentana),
             grupo.miembros.map(m => m.ventana.get_title() ?? ''));
+        let cambia = false;
         grupo.miembros.forEach((m, i) => {
             const j = asignacion[i];
             if (j < 0 || j === m.entrada)
                 return;
             m.entrada = j;
+            cambia = true;
             this._aplicar(m.ventana, grupo.entradas[j]);
         });
+        // Solo si alguna ventana llega o cambia de entrada: un simple cambio de
+        // título no debe volver a quitarle el foco a lo que esté usando el usuario.
+        if (cambia)
+            this._programarApilado();
     }
 
     // Elige qué entrada guardada corresponde a esta ventana:
@@ -523,13 +539,17 @@ export default class WindowAnchor extends Extension {
 
     _guardarEspacio(nombre) {
         const apps = {};
-        for (const ventana of this._ventanasAbiertas()) {
+        const ventanas = this._ventanasAbiertas();
+        // De abajo (0) a arriba, para volver a apilarlas igual (ver ordenDeApilado).
+        const apiladas = global.display.sort_windows_by_stacking(ventanas);
+        for (const ventana of ventanas) {
             const clave = this._claveApp(ventana);
             const desc = clave && this._describir(ventana);
             if (!desc)
                 continue;
             // Para reconocer cada ventana al reabrir el espacio (ver emparejar).
             desc.tituloVentana = ventana.get_title() ?? '';
+            desc.capa = apiladas.indexOf(ventana);
             (apps[clave] ??= []).push(desc);
         }
         const n = Object.keys(apps).length;
@@ -564,6 +584,9 @@ export default class WindowAnchor extends Extension {
         const sinLanzar = [];
         // Si se arranca Chrome, restaurará él mismo las apps web que tenía abiertas.
         let arrancaChrome = false;
+        this._dejarDeApilar();
+        const apilado = {fijas: [], grupos: [], hasta: caduca + REEMPAREJAR_US, idTimeout: 0};
+        this._apilado = apilado;
 
         const apps = espacio.apps ?? {};
         for (const clave of ordenarParaAbrir(Object.keys(apps))) {
@@ -579,6 +602,7 @@ export default class WindowAnchor extends Extension {
                 if (j < 0)
                     return;
                 usadas.add(j);
+                apilado.fijas.push({entrada: entradas[j], ventana});
                 if (!ventana.is_on_all_workspaces())
                     ventana.change_workspace(escritorio);
                 if (ventana.minimized)
@@ -595,7 +619,7 @@ export default class WindowAnchor extends Extension {
                 sinLanzar.push(clave.replace(/^wmclass:/, ''));
                 continue;
             }
-            this._abrirGrupo(clave, faltan, caduca);
+            apilado.grupos.push(this._abrirGrupo(clave, faltan, caduca));
             if (!propias.length && !app.get_n_windows() && arrancaChrome && esAppWebDeChrome(clave)) {
                 this._abrirSiFaltan(app, clave);
             } else if (!propias.length && !app.get_n_windows()) {
@@ -607,10 +631,68 @@ export default class WindowAnchor extends Extension {
             lanzadas += faltan.length;
         }
 
+        this._programarApilado();
         let texto = `Espacio «${nombre}»: ${lanzadas} ventanas lanzadas, ${colocadas} recolocadas.`;
         if (sinLanzar.length)
             texto += ` No se pudieron lanzar (sin .desktop): ${sinLanzar.join(', ')}.`;
         this._avisar(texto);
+    }
+
+    // Ventanas del espacio que se está abriendo, cada una con la capa de su entrada.
+    // Las de grupo se leen en cada momento porque pueden cambiar de entrada.
+    _colocadasDelEspacio() {
+        const a = this._apilado;
+        if (!a)
+            return [];
+        const colocadas = a.fijas.map(f => ({capa: f.entrada.capa, ventana: f.ventana}));
+        for (const grupo of a.grupos) {
+            for (const m of grupo.miembros) {
+                if (m.entrada >= 0 && grupo.entradas[m.entrada])
+                    colocadas.push({capa: grupo.entradas[m.entrada].capa, ventana: m.ventana});
+            }
+        }
+        return colocadas.filter(c => c.ventana.get_compositor_private());
+    }
+
+    // Cada ventana nueva sale encima de las demás; cuando dejan de llegar
+    // (APILAR_MS sin cambios) se suben todas en el orden guardado y la de arriba
+    // se queda con el foco.
+    _programarApilado() {
+        const a = this._apilado;
+        if (!a)
+            return;
+        if (GLib.get_monotonic_time() > a.hasta) {
+            this._dejarDeApilar();
+            return;
+        }
+        if (a.idTimeout) {
+            GLib.source_remove(a.idTimeout);
+            this._timeouts.delete(a.idTimeout);
+        }
+        a.idTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, APILAR_MS, () => {
+            this._timeouts?.delete(a.idTimeout);
+            a.idTimeout = 0;
+            this._apilar();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._timeouts.add(a.idTimeout);
+    }
+
+    _apilar() {
+        const orden = ordenDeApilado(this._colocadasDelEspacio());
+        for (const ventana of orden)
+            ventana.raise();
+        orden.at(-1)?.activate(global.get_current_time());
+    }
+
+    // El usuario ha cogido una ventana del espacio o se abre otro: no se apila más.
+    _dejarDeApilar() {
+        const a = this._apilado;
+        if (a?.idTimeout) {
+            GLib.source_remove(a.idTimeout);
+            this._timeouts?.delete(a.idTimeout);
+        }
+        this._apilado = null;
     }
 
     // Arranca una app cerrada igual que al pulsar su icono, no con su acción
