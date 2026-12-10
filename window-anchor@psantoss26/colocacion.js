@@ -27,6 +27,26 @@ export function siguientePaso(estado, destino) {
     return enSuMonitor && enSuRect ? null : 'mover';
 }
 
+// Todos los pasos para llevar a su sitio una ventana que aún no se ve. Mientras
+// no se ha mostrado no hay animación que estropear ni redibujado que esperar, así
+// que se le piden de una vez y su animación de apertura empieza ya en su sitio.
+// Si algo no surte efecto, el bucle de siguientePaso lo corrige después.
+export function pasosSeguidos(estado, destino) {
+    const pasos = [];
+    let e = {...estado};
+    for (let paso = siguientePaso(e, destino); paso && pasos.length < 3;
+        paso = siguientePaso(e, destino)) {
+        pasos.push(paso);
+        if (paso === 'desmaximizar')
+            e = {...e, maximizado: SIN_MAXIMIZAR};
+        else if (paso === 'mover')
+            e = {...e, monitor: destino.monitor, rect: destino.rect};
+        else
+            e = {...e, maximizado: MAXIMIZADA};
+    }
+    return pasos;
+}
+
 // Parecido mínimo (palabras en común / palabras en total) para emparejar por título.
 const UMBRAL_PARECIDO = 1 / 3;
 

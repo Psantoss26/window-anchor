@@ -23,7 +23,7 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {emparejar, esAppWebDeChrome, ordenDeApilado, ordenarParaAbrir, seCierraEntera, siguientePaso} from './colocacion.js';
+import {emparejar, esAppWebDeChrome, ordenDeApilado, ordenarParaAbrir, pasosSeguidos, seCierraEntera, siguientePaso} from './colocacion.js';
 
 const NOMBRE = 'Window Anchor';
 const RUTA_CONFIG = GLib.build_filenamev([
@@ -61,6 +61,9 @@ const LIMITE_MS = 15000;
 // Tras la última ventana que llega o cambia de sitio, cuánto se espera antes de
 // volver a apilar las del espacio como al guardarlo.
 const APILAR_MS = 500;
+// Entre el arranque de una app del espacio y el de la siguiente. Si arrancan todas
+// a la vez se pelean por la CPU justo mientras corren sus animaciones de apertura.
+const ARRANQUE_MS = 300;
 
 export default class WindowAnchor extends Extension {
     enable() {
@@ -71,6 +74,8 @@ export default class WindowAnchor extends Extension {
         // {entradas, miembros: [{ventana, entrada, idTitulo}], caduca, reemparejarHasta, congelado}.
         // Las entradas son las de las ventanas que aún no estaban abiertas.
         this._pendientes = new Map();
+        // Ventanas creadas que aún no han dibujado su primer fotograma.
+        this._sinMostrar = new WeakSet();
         // Espacio que se está abriendo, para apilar sus ventanas como al guardarlo:
         // {fijas: [{entrada, ventana}], grupos: [grupo], hasta, idTimeout}.
         this._apilado = null;
@@ -113,6 +118,7 @@ export default class WindowAnchor extends Extension {
         for (const [clave, grupo] of [...this._pendientes])
             this._cerrarGrupo(clave, grupo);
         this._pendientes = null;
+        this._sinMostrar = null;
 
         this._dialogo?.close();
         this._dialogo = null;
@@ -216,12 +222,34 @@ export default class WindowAnchor extends Extension {
             this._colocarNueva(ventana);
             return;
         }
-        // Esperamos al primer fotograma: antes, en Wayland, la ventana aún no
-        // tiene app asociada ni tamaño definitivo.
+        // Normalmente se espera al primer fotograma: antes, en Wayland, la ventana
+        // puede no tener app asociada ni tamaño definitivo. Pero si ya se sabe que
+        // es de un espacio que se está abriendo, se coloca ya: así su animación de
+        // apertura empieza en su sitio y no salta a mitad.
+        this._sinMostrar.add(ventana);
+        const yaEnGrupo = this._esVentanaColocable(ventana) && this._unirAGrupo(ventana);
         const id = actor.connect('first-frame', () => {
             actor.disconnect(id);
-            this._colocarNueva(ventana);
+            this._sinMostrar?.delete(ventana);
+            if (!yaEnGrupo)
+                this._colocarNueva(ventana);
+            else if (!this._esVentanaColocable(ventana))
+                this._sacarDeGrupos(ventana);
         });
+    }
+
+    // Una ventana que se unió a un grupo antes de mostrarse y resultó ser un
+    // diálogo o similar: deja su hueco libre.
+    _sacarDeGrupos(ventana) {
+        this._cancelarAjuste(ventana);
+        for (const grupo of this._pendientes?.values() ?? []) {
+            const m = grupo.miembros.find(x => x.ventana === ventana);
+            if (!m)
+                continue;
+            this._soltarMiembro(m);
+            grupo.miembros = grupo.miembros.filter(x => x !== m);
+            this._reemparejar(grupo);
+        }
     }
 
     _colocarNueva(ventana) {
@@ -408,7 +436,8 @@ export default class WindowAnchor extends Extension {
         this._ajustes.delete(ventana);
     }
 
-    // Pide a la ventana lo siguiente que le falta. Devuelve false si ya está bien.
+    // Pide a la ventana lo siguiente que le falta (o todo de una vez, si aún no
+    // se ve). Devuelve false si ya está bien.
     _darPaso(ventana, entrada, indice) {
         const g = global.display.get_monitor_geometry(indice);
         const ancho = Math.min(entrada.ancho, g.width);
@@ -416,22 +445,28 @@ export default class WindowAnchor extends Extension {
         const x = g.x + Math.min(Math.max(entrada.x, 0), g.width - ancho);
         const y = g.y + Math.min(Math.max(entrada.y, 0), g.height - alto);
         const r = ventana.get_frame_rect();
-        const paso = siguientePaso({
+        const estado = {
             monitor: ventana.get_monitor(),
             maximizado: ventana.get_maximize_flags(),
             rect: {x: r.x, y: r.y, ancho: r.width, alto: r.height},
-        }, {monitor: indice, maximizada: !!entrada.maximizada, rect: {x, y, ancho, alto}});
+        };
+        const destino = {monitor: indice, maximizada: !!entrada.maximizada, rect: {x, y, ancho, alto}};
+        const pasos = this._sinMostrar?.has(ventana)
+            ? pasosSeguidos(estado, destino)
+            : [siguientePaso(estado, destino)].filter(p => p);
 
-        if (paso === 'desmaximizar') {
-            ventana.unmaximize();
-        } else if (paso === 'mover') {
-            if (ventana.get_monitor() !== indice)
-                ventana.move_to_monitor(indice);
-            ventana.move_resize_frame(false, x, y, ancho, alto);
-        } else if (paso === 'maximizar') {
-            ventana.maximize();
+        for (const paso of pasos) {
+            if (paso === 'desmaximizar') {
+                ventana.unmaximize();
+            } else if (paso === 'mover') {
+                if (ventana.get_monitor() !== indice)
+                    ventana.move_to_monitor(indice);
+                ventana.move_resize_frame(false, x, y, ancho, alto);
+            } else if (paso === 'maximizar') {
+                ventana.maximize();
+            }
         }
-        return paso !== null;
+        return pasos.length > 0;
     }
 
     _describir(ventana) {
@@ -584,6 +619,8 @@ export default class WindowAnchor extends Extension {
         const sinLanzar = [];
         // Si se arranca Chrome, restaurará él mismo las apps web que tenía abiertas.
         let arrancaChrome = false;
+        // Lo que lanza apps o ventanas va a una cola que se va soltando poco a poco.
+        const cola = [];
         this._dejarDeApilar();
         const apilado = {fijas: [], grupos: [], hasta: caduca + REEMPAREJAR_US, idTimeout: 0};
         this._apilado = apilado;
@@ -623,14 +660,15 @@ export default class WindowAnchor extends Extension {
             if (!propias.length && !app.get_n_windows() && arrancaChrome && esAppWebDeChrome(clave)) {
                 this._abrirSiFaltan(app, clave);
             } else if (!propias.length && !app.get_n_windows()) {
-                this._arrancarApp(app, clave);
+                cola.push(() => this._arrancarApp(app, clave));
                 arrancaChrome ||= clave.startsWith('google-chrome');
             } else
                 for (let i = 0; i < faltan.length; i++)
-                    app.open_new_window(-1);
+                    cola.push(() => app.open_new_window(-1));
             lanzadas += faltan.length;
         }
 
+        this._soltarCola(cola);
         this._programarApilado();
         let texto = `Espacio «${nombre}»: ${lanzadas} ventanas lanzadas, ${colocadas} recolocadas.`;
         if (sinLanzar.length)
@@ -693,6 +731,20 @@ export default class WindowAnchor extends Extension {
             this._timeouts?.delete(a.idTimeout);
         }
         this._apilado = null;
+    }
+
+    // Ejecuta la primera tarea ya y cada una de las demás ARRANQUE_MS después de
+    // la anterior, en el orden en que se pusieron (Chrome antes que sus apps web).
+    _soltarCola(cola) {
+        cola.shift()?.();
+        cola.forEach((tarea, i) => {
+            const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, (i + 1) * ARRANQUE_MS, () => {
+                this._timeouts?.delete(id);
+                tarea();
+                return GLib.SOURCE_REMOVE;
+            });
+            this._timeouts.add(id);
+        });
     }
 
     // Arranca una app cerrada igual que al pulsar su icono, no con su acción

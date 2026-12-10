@@ -1,7 +1,7 @@
 // node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {emparejar, esAppWebDeChrome, ordenDeApilado, ordenarParaAbrir, seCierraEntera, siguientePaso} from '../window-anchor@psantoss26/colocacion.js';
+import {emparejar, esAppWebDeChrome, ordenDeApilado, ordenarParaAbrir, pasosSeguidos, seCierraEntera, siguientePaso} from '../window-anchor@psantoss26/colocacion.js';
 
 const NADA = 0, HORIZONTAL = 1, AMBAS = 3;
 const rect = (x, y, ancho, alto) => ({x, y, ancho, alto});
@@ -33,6 +33,22 @@ test('sin maximizar: corrige monitor y rectángulo, y para al acertar', () => {
     assert.equal(siguientePaso(estado(), d), 'mover');
     assert.equal(siguientePaso(estado({monitor: 1}), d), 'mover');
     assert.equal(siguientePaso(estado({monitor: 1, rect: d.rect}), d), null);
+});
+
+// Una ventana que aún no se ve se puede llevar a su sitio de una vez: así su
+// animación de apertura empieza ya en su sitio y no salta a mitad.
+test('sin mostrar, todos los pasos seguidos hasta su sitio', () => {
+    assert.deepEqual(pasosSeguidos(estado({maximizado: AMBAS}), destino(true)),
+        ['desmaximizar', 'mover', 'maximizar']);
+    assert.deepEqual(pasosSeguidos(estado(), destino(true)), ['mover', 'maximizar']);
+    assert.deepEqual(pasosSeguidos(estado({maximizado: AMBAS}), destino(false)),
+        ['desmaximizar', 'mover']);
+});
+
+test('sin mostrar y ya en su sitio, ningún paso', () => {
+    assert.deepEqual(pasosSeguidos(estado({monitor: 1, maximizado: AMBAS}), destino(true)), []);
+    const d = destino(false);
+    assert.deepEqual(pasosSeguidos(estado({monitor: 1, rect: d.rect}), d), []);
 });
 
 // Títulos inventados: el formato es el de Chrome, «<pestaña activa> - Google Chrome».
