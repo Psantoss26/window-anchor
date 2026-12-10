@@ -23,7 +23,7 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {emparejar, esAppWebDeChrome, ordenarParaAbrir, siguientePaso} from './colocacion.js';
+import {emparejar, esAppWebDeChrome, ordenarParaAbrir, seCierraEntera, siguientePaso} from './colocacion.js';
 
 const NOMBRE = 'Window Anchor';
 const RUTA_CONFIG = GLib.build_filenamev([
@@ -644,15 +644,27 @@ export default class WindowAnchor extends Extension {
     // Cierra todas las ventanas de todos los escritorios igual que el botón ×
     // de su barra de título: cada app recibe la petición de cierre normal, así
     // que las que tengan trabajo sin guardar preguntarán antes de cerrarse.
+    // Chrome, VS Code y parecidos (ver seCierraEntera) se cierran enteros con la
+    // señal de salida normal (SIGTERM, como al apagar), porque cerrados ventana
+    // a ventana solo recuerdan la última al volver a abrirse.
     _cerrarTodas() {
         const ahora = global.get_current_time();
+        const procesos = new Set();
         let cerradas = 0;
         for (const ventana of this._ventanasAbiertas()) {
+            const pid = ventana.get_pid();
+            if (pid > 1 && seCierraEntera(this._claveApp(ventana) ?? '')) {
+                procesos.add(pid);
+                cerradas++;
+                continue;
+            }
             if (!ventana.can_close())
                 continue;
             ventana.delete(ahora);
             cerradas++;
         }
+        for (const pid of procesos)
+            Gio.Subprocess.new(['kill', '-TERM', String(pid)], Gio.SubprocessFlags.NONE);
         this._avisar(cerradas
             ? `Cerrando ${cerradas} ventanas. Las que tengan cambios sin guardar te preguntarán.`
             : 'No hay ventanas abiertas que cerrar.');

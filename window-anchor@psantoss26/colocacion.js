@@ -83,3 +83,12 @@ export function esAppWebDeChrome(clave) {
 export function ordenarParaAbrir(claves) {
     return [...claves.filter(c => !esAppWebDeChrome(c)), ...claves.filter(esAppWebDeChrome)];
 }
+
+// Apps que al cerrar ventana a ventana olvidan las demás: Chrome y los navegadores
+// basados en Chromium (con sus apps web) y VS Code solo restauran las ventanas
+// abiertas cuando la app termina. A estas se les pide salir enteras.
+export function seCierraEntera(clave) {
+    return esAppWebDeChrome(clave) ||
+        /^(google-chrome|chromium|brave-browser|microsoft-edge|vivaldi)(-[a-z]+)?\.desktop$/.test(clave) ||
+        /^code(-insiders)?\.desktop$/.test(clave);
+}

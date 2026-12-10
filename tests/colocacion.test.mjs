@@ -1,7 +1,7 @@
 // node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {emparejar, esAppWebDeChrome, ordenarParaAbrir, siguientePaso} from '../window-anchor@psantoss26/colocacion.js';
+import {emparejar, esAppWebDeChrome, ordenarParaAbrir, seCierraEntera, siguientePaso} from '../window-anchor@psantoss26/colocacion.js';
 
 const NADA = 0, HORIZONTAL = 1, AMBAS = 3;
 const rect = (x, y, ancho, alto) => ({x, y, ancho, alto});
@@ -87,4 +87,17 @@ test('al abrir un espacio, las apps web de Chrome van detrás del navegador', ()
     assert.deepEqual(
         ordenarParaAbrir(['editor.desktop', APP_WEB, 'google-chrome.desktop', 'terminal.desktop']),
         ['editor.desktop', 'google-chrome.desktop', 'terminal.desktop', APP_WEB]);
+});
+
+test('los navegadores Chromium y VS Code se cierran como app entera', () => {
+    for (const clave of ['google-chrome.desktop', 'google-chrome-stable.desktop', 'chromium.desktop',
+        'chromium-browser.desktop', 'brave-browser.desktop', 'microsoft-edge.desktop',
+        'code.desktop', 'code-insiders.desktop', APP_WEB])
+        assert.equal(seCierraEntera(clave), true, clave);
+});
+
+test('el resto de apps se cierran ventana a ventana', () => {
+    for (const clave of ['org.gnome.Terminal.desktop', 'org.gnome.TextEditor.desktop',
+        'firefox.desktop', 'codium-otro.desktop', 'wmclass:code', ''])
+        assert.equal(seCierraEntera(clave), false, clave);
 });
