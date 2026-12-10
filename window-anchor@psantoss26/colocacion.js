@@ -104,13 +104,17 @@ export function ordenarParaAbrir(claves) {
     return [...claves.filter(c => !esAppWebDeChrome(c)), ...claves.filter(esAppWebDeChrome)];
 }
 
+// Ids del .desktop de VS Code según cómo se instale: el .deb/.rpm oficial
+// (com.microsoft.VSCode, antes code), Flatpak, Snap, Code - OSS y VSCodium.
+const VS_CODE = /^(code(-insiders|-oss)?|code_code|com\.microsoft\.VSCode(Insiders)?|com\.visualstudio\.code|codium|com\.vscodium\.codium)\.desktop$/;
+
 // Apps que al cerrar ventana a ventana olvidan las demás: Chrome y los navegadores
 // basados en Chromium (con sus apps web) y VS Code solo restauran las ventanas
 // abiertas cuando la app termina. A estas se les pide salir enteras.
 export function seCierraEntera(clave) {
     return esAppWebDeChrome(clave) ||
         /^(google-chrome|chromium|brave-browser|microsoft-edge|vivaldi)(-[a-z]+)?\.desktop$/.test(clave) ||
-        /^code(-insiders)?\.desktop$/.test(clave);
+        VS_CODE.test(clave);
 }
 
 // Orden en que hay que subir las ventanas de un espacio para que queden apiladas

@@ -28,7 +28,7 @@ Menu options (the UI is in Spanish):
 | Guardar solo la ventana activa | Saves or updates only the focused window |
 | Olvidar la app de la ventana activa | Forgets what was saved for that app |
 | Recolocar ahora las ventanas abiertas | Applies the layout to windows that are already open |
-| Cerrar todas las ventanas | Closes every window on every desktop as if you clicked its × (apps with unsaved changes still ask). Chrome-family browsers and VS Code are instead told to quit as a whole app (SIGTERM, like logging out), so they remember all their windows and the workspace reopens every one with its tabs or folders |
+| Cerrar todas las ventanas | Closes every window on every desktop as if you clicked its × (apps with unsaved changes still ask). Chrome-family browsers and VS Code (any install: .deb, Flatpak, Snap, VSCodium) are instead told to quit as a whole app (SIGTERM, like logging out), so they remember all their windows and the workspace reopens every one with its tabs or folders |
 | Editar / Recargar archivo de disposición | Opens or reloads the JSON file |
 
 > **Tip:** closing Chrome or VS Code window by window (with each ×) makes them forget every window but the last. Quit them as a whole instead (Ctrl+Shift+Q in Chrome, File › Exit in VS Code) or use «Cerrar todas las ventanas».

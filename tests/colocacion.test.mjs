@@ -112,6 +112,13 @@ test('los navegadores Chromium y VS Code se cierran como app entera', () => {
         assert.equal(seCierraEntera(clave), true, clave);
 });
 
+test('VS Code se cierra entero con el id de su .desktop oficial, Flatpak, Snap y VSCodium', () => {
+    for (const clave of ['com.microsoft.VSCode.desktop', 'com.microsoft.VSCodeInsiders.desktop',
+        'com.visualstudio.code.desktop', 'code_code.desktop', 'code-oss.desktop',
+        'codium.desktop', 'com.vscodium.codium.desktop'])
+        assert.equal(seCierraEntera(clave), true, clave);
+});
+
 test('el resto de apps se cierran ventana a ventana', () => {
     for (const clave of ['org.gnome.Terminal.desktop', 'org.gnome.TextEditor.desktop',
         'firefox.desktop', 'codium-otro.desktop', 'wmclass:code', ''])
