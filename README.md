@@ -37,6 +37,7 @@ A workspace is a named set of apps and their positions that you can open with on
 
 - **Guardar ventanas abiertas como espacio…** asks for a name and saves every open window (app, monitor, position, size). Saving under an existing name replaces it.
 - Each saved workspace appears as a button at the top of the menu; clicking it opens it: windows of its apps that are already open are brought to the current GNOME workspace and placed; missing ones are launched and placed as soon as they appear (within 60 s). Nothing already open is closed.
+- The refresh button next to a name replaces that workspace with the windows open right now (same as saving again under its name).
 - The trash button next to a name deletes that workspace.
 
 An app that isn't running is started the same way as clicking its icon, so it restores its own session (for example the terminal's tabs and folders, or Chrome's tabs when it's set to continue where you left off). If after 10 s the workspace still has windows of that app missing, they're opened as new windows.

@@ -700,6 +700,21 @@ export default class WindowAnchor extends Extension {
         dialogo.open();
     }
 
+    _botonDeEspacio(icono, descripcion, accion) {
+        const boton = new St.Button({
+            child: new St.Icon({icon_name: icono, style_class: 'popup-menu-icon'}),
+            style_class: 'button',
+            style: 'padding: 2px 6px; margin-left: 4px;',
+            can_focus: true,
+            accessible_name: descripcion,
+        });
+        boton.connect('clicked', () => {
+            this._indicador.menu.close();
+            this._protegido(accion);
+        });
+        return boton;
+    }
+
     _reconstruirEspacios() {
         // Cada espacio es un botón en el nivel principal del menú: un clic lo abre.
         const seccion = this._seccionEspacios;
@@ -716,18 +731,12 @@ export default class WindowAnchor extends Extension {
             item.accessible_name = `Abrir el espacio ${nombre}`;
             item.connect('activate', () => this._protegido(() => this._abrirEspacio(nombre)));
 
-            const borrar = new St.Button({
-                child: new St.Icon({icon_name: 'user-trash-symbolic', style_class: 'popup-menu-icon'}),
-                style_class: 'button',
-                style: 'padding: 2px 6px;',
-                can_focus: true,
-                accessible_name: `Borrar el espacio ${nombre}`,
-            });
-            borrar.connect('clicked', () => {
-                this._indicador.menu.close();
-                this._protegido(() => this._borrarEspacio(nombre));
-            });
-            item.add_child(borrar);
+            item.add_child(this._botonDeEspacio('view-refresh-symbolic',
+                `Actualizar el espacio ${nombre} con las ventanas abiertas`,
+                () => this._guardarEspacio(nombre)));
+            item.add_child(this._botonDeEspacio('user-trash-symbolic',
+                `Borrar el espacio ${nombre}`,
+                () => this._borrarEspacio(nombre)));
             seccion.addMenuItem(item);
         }
         if (!nombres.length) {
