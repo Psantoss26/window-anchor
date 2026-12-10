@@ -23,7 +23,7 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {emparejar, esAppWebDeChrome, ordenDeApilado, ordenarParaAbrir, pasosSeguidos, seCierraEntera, siguientePaso} from './colocacion.js';
+import {alSoltar, emparejar, esAppWebDeChrome, ordenDeApilado, ordenarParaAbrir, pasosSeguidos, seCierraEntera, siguientePaso} from './colocacion.js';
 
 const NOMBRE = 'Window Anchor';
 const RUTA_CONFIG = GLib.build_filenamev([
@@ -259,8 +259,33 @@ export default class WindowAnchor extends Extension {
         if (this._unirAGrupo(ventana) || !this._config.colocarAlAbrir)
             return;
         const entrada = this._entradaPara(ventana, {excluirPropia: true});
-        if (entrada)
+        if (!entrada)
+            return;
+        // Si nace arrastrándose (una pestaña de Chrome sacada a su propia
+        // ventana), no se toca hasta que se suelta: ver alSoltar.
+        if (!this._botonPulsado()) {
             this._aplicar(ventana, entrada);
+            return;
+        }
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PASO_MS, () => {
+            const accion = alSoltar({
+                viva: !!ventana.get_compositor_private(),
+                botonPulsado: this._botonPulsado(),
+                maximizado: ventana.get_maximize_flags(),
+            });
+            if (accion === 'esperar')
+                return GLib.SOURCE_CONTINUE;
+            this._timeouts?.delete(id);
+            if (accion === 'colocar')
+                this._aplicar(ventana, entrada);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._timeouts.add(id);
+    }
+
+    _botonPulsado() {
+        const [, , mods] = global.get_pointer();
+        return (mods & Clutter.ModifierType.BUTTON1_MASK) !== 0;
     }
 
     // -------------------------------------------- ventanas de un espacio abriéndose

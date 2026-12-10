@@ -18,6 +18,8 @@ Then **log out and back in**: on Wayland, GNOME only loads new extensions at log
 2. From the top-bar icon, choose **Guardar disposición de todas las ventanas** (save layout of all windows).
 3. From then on, every app opens in its place.
 
+A window that opens while you're dragging it (a tab torn out of Chrome) follows your cursor until you let go, and only then moves to its place. If you drop the tab onto another window, or maximize or tile the new window with a shortcut before letting go, it's left alone.
+
 Menu options (the UI is in Spanish):
 
 | Option | What it does |

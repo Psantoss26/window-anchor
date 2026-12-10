@@ -1,7 +1,7 @@
 // node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {emparejar, esAppWebDeChrome, ordenDeApilado, ordenarParaAbrir, pasosSeguidos, seCierraEntera, siguientePaso} from '../window-anchor@psantoss26/colocacion.js';
+import {alSoltar, emparejar, esAppWebDeChrome, ordenDeApilado, ordenarParaAbrir, pasosSeguidos, seCierraEntera, siguientePaso} from '../window-anchor@psantoss26/colocacion.js';
 
 const NADA = 0, HORIZONTAL = 1, AMBAS = 3;
 const rect = (x, y, ancho, alto) => ({x, y, ancho, alto});
@@ -133,4 +133,26 @@ test('ordenDeApilado sube primero la ventana que estaba más al fondo y deja arr
 test('ordenDeApilado no toca las ventanas de espacios guardados sin capa', () => {
     const colocadas = [{ventana: 'vieja'}, {capa: 1, ventana: 'b'}, {capa: 0, ventana: 'a'}];
     assert.deepEqual(ordenDeApilado(colocadas), ['a', 'b']);
+});
+
+// Al sacar una pestaña de Chrome, la ventana nueva nace con el botón aún pulsado
+// y sigue al cursor: colocarla entonces la hacía saltar bajo el ratón.
+const arrastre = cambios => ({viva: true, botonPulsado: false, maximizado: NADA, ...cambios});
+
+test('alSoltar espera mientras la ventana nueva se sigue arrastrando', () => {
+    assert.equal(alSoltar(arrastre({botonPulsado: true})), 'esperar');
+});
+
+test('alSoltar coloca la ventana cuando se suelta', () => {
+    assert.equal(alSoltar(arrastre()), 'colocar');
+});
+
+test('alSoltar no coloca la pestaña que se ha unido a otra ventana', () => {
+    for (const botonPulsado of [true, false])
+        assert.equal(alSoltar(arrastre({viva: false, botonPulsado})), null);
+});
+
+test('alSoltar respeta la ventana que se maximizó o se puso en mosaico con un atajo', () => {
+    for (const maximizado of [AMBAS, HORIZONTAL, 2])
+        assert.equal(alSoltar(arrastre({maximizado})), null);
 });

@@ -126,3 +126,18 @@ export function ordenDeApilado(colocadas) {
         .sort((a, b) => a.capa - b.capa)
         .map(c => c.ventana);
 }
+
+// Qué hacer con una ventana recién abierta según el ratón. Al sacar una pestaña
+// de Chrome, la ventana nueva nace con el botón aún pulsado y sigue al cursor (en
+// Wayland, sin que Mutter avise de un agarre): si se coloca entonces, salta bajo el
+// ratón. Se espera a que se suelte y solo se coloca si sigue viva (no se ha unido
+// a otra ventana) y no se ha maximizado ni puesto en mosaico con un atajo.
+// estado: {viva, botonPulsado, maximizado (Meta.MaximizeFlags)}
+// Devuelve 'esperar', 'colocar' o null si ya no hay que tocarla.
+export function alSoltar({viva, botonPulsado, maximizado}) {
+    if (!viva)
+        return null;
+    if (botonPulsado)
+        return 'esperar';
+    return maximizado === SIN_MAXIMIZAR ? 'colocar' : null;
+}
